@@ -2,7 +2,8 @@ import { useState, useEffect } from 'react'
 import { useNavigate } from 'react-router-dom'
 import {
   Table, Button, Space, Tag, Modal, Form, Input, DatePicker, TimePicker,
-  Select, message, Popconfirm, Card, Row, Col, Statistic, Upload, Progress
+  Select, message, Popconfirm, Card, Row, Col, Statistic, Upload, Progress,
+  Divider, List, Badge, Typography, Radio
 } from 'antd'
 import {
   PlusOutlined,
@@ -13,14 +14,20 @@ import {
   AlertOutlined,
   WarningOutlined,
   CheckCircleOutlined,
-  FileExportOutlined
+  FileExportOutlined,
+  FileTextOutlined,
+  ClockCircleOutlined,
+  CloseCircleOutlined,
+  TrophyOutlined
 } from '@ant-design/icons'
 import dayjs from 'dayjs'
 import { v4 as uuidv4 } from 'uuid'
 import { IncidentService, DriverService, VehicleService, FileService } from '@/services/db'
-import type { Incident, Driver, Vehicle } from '@/types'
+import type { Incident, Driver, Vehicle, CorrectiveTask } from '@/types'
 
 const { TextArea } = Input
+const { MonthPicker, RangePicker } = DatePicker
+const { Title, Paragraph } = Typography
 
 const SEVERITY_COLORS: Record<string, string> = {
   '轻微': 'blue',
@@ -46,6 +53,25 @@ export default function Incidents() {
   const [videoPath, setVideoPath] = useState('')
   const [uploadProgress, setUploadProgress] = useState(0)
   const [form] = Form.useForm()
+  const [reportModalOpen, setReportModalOpen] = useState(false)
+  const [reportMode, setReportMode] = useState<'month' | 'range'>('month')
+  const [reportMonth, setReportMonth] = useState(dayjs())
+  const [reportDateRange, setReportDateRange] = useState<[dayjs.Dayjs, dayjs.Dayjs] | null>(null)
+  const [reportPreview, setReportPreview] = useState<{
+    start: string
+    end: string
+    incidents: Incident[]
+    tasks: (CorrectiveTask & { incident_type?: string; incident_date?: string })[]
+    totalTasks: number
+    completedTasks: number
+    inProgressTasks: number
+    pendingTasks: number
+    completionRate: number
+    severityCount: Record<string, number>
+    typesCount: Record<string, number>
+    riskPointCount: number
+  } | null>(null)
+  const [reportContent, setReportContent] = useState('')
 
   useEffect(() => {
     loadData()
@@ -128,39 +154,77 @@ export default function Incidents() {
     loadData()
   }
 
-  async function exportMonthlyReport() {
-    const now = dayjs()
+  async function buildReportData(start: dayjs.Dayjs, end: dayjs.Dayjs) {
     const allTasks = await IncidentService.getAllTasks()
-    const monthIncidents = incidents.filter(i => dayjs(i.incident_date).isSame(now, 'month'))
-    const monthTasks = allTasks.filter(t => t.incident_date && dayjs(t.incident_date).isSame(now, 'month'))
+    const periodIncidents = incidents.filter(i => {
+      const d = dayjs(i.incident_date)
+      return d.isAfter(start.subtract(1, 'day')) && d.isBefore(end.add(1, 'day'))
+    })
+    const periodTasks = allTasks.filter(t => {
+      if (!t.incident_date) return false
+      const d = dayjs(t.incident_date)
+      return d.isAfter(start.subtract(1, 'day')) && d.isBefore(end.add(1, 'day'))
+    })
 
-    const totalTasks = monthTasks.length
-    const completedTasks = monthTasks.filter(t => t.status === 'completed').length
-    const inProgressTasks = monthTasks.filter(t => t.status === 'in_progress').length
-    const pendingTasks = monthTasks.filter(t => t.status === 'pending').length
+    const totalTasks = periodTasks.length
+    const completedTasks = periodTasks.filter(t => t.status === 'completed').length
+    const inProgressTasks = periodTasks.filter(t => t.status === 'in_progress').length
+    const pendingTasks = periodTasks.filter(t => t.status === 'pending').length
     const completionRate = totalTasks > 0 ? Math.round((completedTasks / totalTasks) * 100) : 0
 
-    let report = `# ${now.format('YYYY年M月')} 车队安全月度报告\n\n`
+    const severityCount: Record<string, number> = {
+      '轻微': periodIncidents.filter(i => i.severity === '轻微').length,
+      '一般': periodIncidents.filter(i => i.severity === '一般').length,
+      '严重': periodIncidents.filter(i => i.severity === '严重').length,
+      '重大': periodIncidents.filter(i => i.severity === '重大').length
+    }
+
+    const typesCount = periodIncidents.reduce((acc: Record<string, number>, i) => {
+      acc[i.type] = (acc[i.type] || 0) + 1
+      return acc
+    }, {})
+
+    return {
+      start: start.format('YYYY-MM-DD'),
+      end: end.format('YYYY-MM-DD'),
+      incidents: periodIncidents,
+      tasks: periodTasks,
+      totalTasks,
+      completedTasks,
+      inProgressTasks,
+      pendingTasks,
+      completionRate,
+      severityCount,
+      typesCount,
+      riskPointCount: periodIncidents.length * 2
+    }
+  }
+
+  function buildReportMarkdown(data: ReturnType<typeof buildReportData> extends Promise<infer T> ? T : never, isMonth: boolean) {
+    const period = isMonth
+      ? dayjs(data.start).format('YYYY年M月')
+      : `${data.start} 至 ${data.end}`
+    let report = `# ${period} 车队安全报告\n\n`
     report += `## 一、总体概况\n\n`
-    report += `- 报告周期：${now.startOf('month').format('YYYY-MM-DD')} 至 ${now.endOf('month').format('YYYY-MM-DD')}\n`
-    report += `- 本月安全事件：${monthIncidents.length} 起\n`
-    report += `- 轻微事件：${monthIncidents.filter(i => i.severity === '轻微').length} 起\n`
-    report += `- 一般事件：${monthIncidents.filter(i => i.severity === '一般').length} 起\n`
-    report += `- 严重事件：${monthIncidents.filter(i => i.severity === '严重').length} 起\n`
-    report += `- 重大事件：${monthIncidents.filter(i => i.severity === '重大').length} 起\n\n`
+    report += `- 报告周期：${data.start} 至 ${data.end}\n`
+    report += `- 本周期安全事件：${data.incidents.length} 起\n`
+    report += `- 轻微事件：${data.severityCount['轻微']} 起\n`
+    report += `- 一般事件：${data.severityCount['一般']} 起\n`
+    report += `- 严重事件：${data.severityCount['严重']} 起\n`
+    report += `- 重大事件：${data.severityCount['重大']} 起\n\n`
 
     report += `## 二、整改任务完成情况\n\n`
-    report += `- 整改任务总数：${totalTasks} 项\n`
-    report += `- 已完成：${completedTasks} 项\n`
-    report += `- 进行中：${inProgressTasks} 项\n`
-    report += `- 待处理：${pendingTasks} 项\n`
-    report += `- 完成率：${completionRate}%\n\n`
+    report += `- 整改任务总数：${data.totalTasks} 项\n`
+    report += `- 已完成：${data.completedTasks} 项\n`
+    report += `- 进行中：${data.inProgressTasks} 项\n`
+    report += `- 待处理：${data.pendingTasks} 项\n`
+    report += `- 完成率：${data.completionRate}%\n\n`
 
-    if (totalTasks > 0) {
+    if (data.totalTasks > 0) {
       report += `### 整改任务明细\n\n`
       report += `| 任务 | 所属事件 | 负责人 | 截止日期 | 状态 |\n`
       report += `|------|----------|--------|----------|------|\n`
-      monthTasks.forEach(t => {
+      data.tasks.forEach(t => {
         const statusText = t.status === 'completed' ? '✅ 已完成' : t.status === 'in_progress' ? '🔄 进行中' : '⏳ 待处理'
         report += `| ${t.title} | ${t.incident_type || '-'} | ${t.assignee || '-'} | ${t.due_date || '-'} | ${statusText} |\n`
       })
@@ -170,37 +234,68 @@ export default function Incidents() {
     report += `## 三、事件明细\n\n`
     report += `| 日期 | 类型 | 严重程度 | 车辆 | 驾驶员 | 状态 |\n`
     report += `|------|------|----------|------|--------|------|\n`
-    monthIncidents.forEach(i => {
+    data.incidents.forEach(i => {
       report += `| ${i.incident_date} | ${i.type} | ${i.severity} | ${i.vehicle_no} | ${i.driver_name || '-'} | ${STATUS_MAP[i.status]?.text || i.status} |\n`
     })
 
     report += `\n\n## 四、风险分析与建议\n\n`
     report += `### 主要风险点\n\n`
-    const typesCount = monthIncidents.reduce((acc: Record<string, number>, i) => {
-      acc[i.type] = (acc[i.type] || 0) + 1
-      return acc
-    }, {})
-    const sortedTypes = Object.entries(typesCount).sort((a, b) => b[1] - a[1])
+    const sortedTypes = Object.entries(data.typesCount).sort((a, b) => b[1] - a[1])
     sortedTypes.forEach(([type, count], idx) => {
-      report += `${idx + 1}. **${type}**：本月发生 ${count} 起，需重点关注。\n`
+      report += `${idx + 1}. **${type}**：本周期发生 ${count} 起，需重点关注。\n`
     })
     if (sortedTypes.length === 0) {
-      report += `本月未发生安全事件，整体形势良好，请继续保持。\n`
+      report += `本周期未发生安全事件，整体形势良好，请继续保持。\n`
     }
 
-    report += `\n### 下月重点工作\n\n`
+    report += `\n### 下阶段重点工作\n\n`
     report += `1. 持续开展驾驶员安全培训，确保培训覆盖率100%\n`
-    report += `2. 跟踪未完成的 ${pendingTasks + inProgressTasks} 项整改任务，确保按期闭环\n`
-    report += `3. 加强车辆日常安全检查，重点抽查 ${totalTasks > 0 ? Math.ceil(totalTasks / 2) : 5} 台重点车辆\n`
-    report += `4. 针对本月高频事件类型组织专项演练\n\n`
+    report += `2. 跟踪未完成的 ${data.pendingTasks + data.inProgressTasks} 项整改任务，确保按期闭环\n`
+    report += `3. 加强车辆日常安全检查，重点抽查 ${data.totalTasks > 0 ? Math.ceil(data.totalTasks / 2) : 5} 台重点车辆\n`
+    report += `4. 针对本周期高频事件类型组织专项演练\n\n`
 
     report += `---\n\n`
-    report += `报告生成时间：${now.format('YYYY-MM-DD HH:mm:ss')}\n`
+    report += `报告生成时间：${dayjs().format('YYYY-MM-DD HH:mm:ss')}\n`
     report += `报告人：安全主管 - 李主任\n`
+    return report
+  }
 
-    const saved = await FileService.saveReport(report, `月度安全报告_${now.format('YYYYMM')}.md`)
+  function openReportModal() {
+    setReportMonth(dayjs())
+    setReportDateRange(null)
+    setReportPreview(null)
+    setReportContent('')
+    setReportModalOpen(true)
+  }
+
+  async function handleGeneratePreview() {
+    let start: dayjs.Dayjs, end: dayjs.Dayjs
+    if (reportMode === 'month') {
+      start = reportMonth.startOf('month')
+      end = reportMonth.endOf('month')
+    } else {
+      if (!reportDateRange || reportDateRange.length !== 2) {
+        message.warning('请选择日期范围')
+        return
+      }
+      start = reportDateRange[0]
+      end = reportDateRange[1]
+    }
+    const data = await buildReportData(start, end) as any
+    const markdown = buildReportMarkdown(data, reportMode === 'month')
+    setReportPreview(data)
+    setReportContent(markdown)
+  }
+
+  async function handleConfirmExport() {
+    if (!reportContent || !reportPreview) return
+    const fileName = reportMode === 'month'
+      ? `月度安全报告_${dayjs(reportPreview.start).format('YYYYMM')}.md`
+      : `安全报告_${reportPreview.start}_${reportPreview.end}.md`
+    const saved = await FileService.saveReport(reportContent, fileName)
     if (saved) {
-      message.success(`月度安全报告已导出！包含 ${monthIncidents.length} 起事件、${totalTasks} 项整改任务，完成率 ${completionRate}%`)
+      message.success(`报告已导出！包含 ${reportPreview.incidents.length} 起事件、${reportPreview.totalTasks} 项整改任务，完成率 ${reportPreview.completionRate}%`)
+      setReportModalOpen(false)
     } else {
       message.error('导出失败')
     }
@@ -267,7 +362,7 @@ export default function Incidents() {
       <div className="page-header">
         <div className="page-title">安全事件复盘</div>
         <Space>
-          <Button icon={<FileExportOutlined />} onClick={exportMonthlyReport}>
+          <Button icon={<FileExportOutlined />} onClick={openReportModal}>
             导出月度报告
           </Button>
           <Button type="primary" icon={<PlusOutlined />} onClick={openCreate}>
@@ -427,6 +522,234 @@ export default function Incidents() {
             </Select>
           </Form.Item>
         </Form>
+      </Modal>
+
+      <Modal
+        title={
+          <Space>
+            <FileExportOutlined style={{ color: '#1677ff' }} />
+            导出安全报告
+          </Space>
+        }
+        open={reportModalOpen}
+        onCancel={() => setReportModalOpen(false)}
+        width={960}
+        footer={[
+          <Button key="cancel" onClick={() => setReportModalOpen(false)}>取消</Button>,
+          <Button key="preview" type="primary" onClick={handleGeneratePreview}>
+            生成预览
+          </Button>,
+          <Button
+            key="export"
+            type="primary"
+            disabled={!reportPreview}
+            onClick={handleConfirmExport}
+          >
+            <FileExportOutlined /> 确认导出文件
+          </Button>
+        ]}
+      >
+        <Card size="small" style={{ marginBottom: 16 }}>
+          <Space size="large" wrap>
+            <span>统计方式：</span>
+            <Radio.Group
+              value={reportMode}
+              onChange={(e) => {
+                setReportMode(e.target.value)
+                setReportPreview(null)
+                setReportContent('')
+              }}
+            >
+              <Radio value="month">按月份</Radio>
+              <Radio value="range">按日期范围</Radio>
+            </Radio.Group>
+            {reportMode === 'month' ? (
+              <MonthPicker
+                value={reportMonth}
+                onChange={(v) => {
+                  setReportMonth(v || dayjs())
+                  setReportPreview(null)
+                  setReportContent('')
+                }}
+                style={{ width: 200 }}
+              />
+            ) : (
+              <RangePicker
+                value={reportDateRange}
+                onChange={(v) => {
+                  setReportDateRange(v as any)
+                  setReportPreview(null)
+                  setReportContent('')
+                }}
+              />
+            )}
+          </Space>
+        </Card>
+
+        {reportPreview ? (
+          <div>
+            <Divider orientation="left">
+              <Space>
+                <EyeOutlined /> 数据预览
+                <Tag color="blue">{reportPreview.start} ~ {reportPreview.end}</Tag>
+              </Space>
+            </Divider>
+            <Row gutter={12} style={{ marginBottom: 16 }}>
+              <Col xs={12} sm={6}>
+                <Card size="small">
+                  <Statistic
+                    title="安全事件"
+                    value={reportPreview.incidents.length}
+                    prefix={<AlertOutlined style={{ color: '#fa8c16' }} />}
+                  />
+                </Card>
+              </Col>
+              <Col xs={12} sm={6}>
+                <Card size="small">
+                  <Statistic
+                    title="整改任务"
+                    value={reportPreview.totalTasks}
+                    valueStyle={{ color: '#1677ff' }}
+                    prefix={<FileTextOutlined />}
+                  />
+                </Card>
+              </Col>
+              <Col xs={12} sm={6}>
+                <Card size="small">
+                  <Statistic
+                    title="已完成任务"
+                    value={reportPreview.completedTasks}
+                    valueStyle={{ color: '#52c41a' }}
+                    prefix={<CheckCircleOutlined />}
+                  />
+                </Card>
+              </Col>
+              <Col xs={12} sm={6}>
+                <Card size="small">
+                  <Statistic
+                    title="任务完成率"
+                    value={reportPreview.completionRate}
+                    suffix="%"
+                    valueStyle={{ color: reportPreview.completionRate >= 80 ? '#52c41a' : '#fa8c16' }}
+                    prefix={<TrophyOutlined />}
+                  />
+                </Card>
+              </Col>
+            </Row>
+
+            <Row gutter={12} style={{ marginBottom: 16 }}>
+              <Col span={12}>
+                <Card size="small" title={<Space><WarningOutlined /> 事件严重程度分布</Space>}>
+                  <Space direction="vertical" style={{ width: '100%' }}>
+                    {Object.entries(reportPreview.severityCount).map(([k, v]) => (
+                      <div key={k} style={{ display: 'flex', justifyContent: 'space-between' }}>
+                        <span><Tag color={SEVERITY_COLORS[k]}>{k}</Tag></span>
+                        <strong>{v} 起</strong>
+                      </div>
+                    ))}
+                  </Space>
+                </Card>
+              </Col>
+              <Col span={12}>
+                <Card size="small" title={<Space><ClockCircleOutlined /> 整改任务状态</Space>}>
+                  <Space direction="vertical" style={{ width: '100%' }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                      <span><Tag color="green">已完成</Tag></span>
+                      <strong>{reportPreview.completedTasks} 项</strong>
+                    </div>
+                    <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                      <span><Tag color="blue">进行中</Tag></span>
+                      <strong>{reportPreview.inProgressTasks} 项</strong>
+                    </div>
+                    <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                      <span><Tag color="orange">待处理</Tag></span>
+                      <strong>{reportPreview.pendingTasks} 项</strong>
+                    </div>
+                  </Space>
+                </Card>
+              </Col>
+            </Row>
+
+            {Object.keys(reportPreview.typesCount).length > 0 && (
+              <Card size="small" title={<Space><AlertOutlined /> 事件类型统计（按发生次数排序）</Space>} style={{ marginBottom: 16 }}>
+                <List
+                  size="small"
+                  dataSource={Object.entries(reportPreview.typesCount).sort((a, b) => b[1] - a[1])}
+                  renderItem={([type, count], idx) => (
+                    <List.Item>
+                      <Space>
+                        <Badge count={idx + 1} style={{ backgroundColor: idx === 0 ? '#ff4d4f' : idx === 1 ? '#fa8c16' : '#1677ff' }} />
+                        <span style={{ fontWeight: idx < 3 ? 600 : 400 }}>{type}</span>
+                      </Space>
+                      <Tag color={idx < 2 ? 'red' : 'blue'}>{count} 起</Tag>
+                    </List.Item>
+                  )}
+                />
+              </Card>
+            )}
+
+            {reportPreview.incidents.length > 0 && (
+              <Card size="small" title={<Space><FileTextOutlined /> 事件明细（前10条）</Space>}>
+                <Table
+                  size="small"
+                  rowKey="id"
+                  dataSource={reportPreview.incidents.slice(0, 10)}
+                  pagination={false}
+                  columns={[
+                    { title: '日期', dataIndex: 'incident_date', width: 110 },
+                    { title: '类型', dataIndex: 'type', width: 110 },
+                    {
+                      title: '严重程度',
+                      dataIndex: 'severity',
+                      width: 90,
+                      render: (v) => <Tag color={SEVERITY_COLORS[v]}>{v}</Tag>
+                    },
+                    { title: '车辆', dataIndex: 'vehicle_no', width: 100 },
+                    { title: '驾驶员', dataIndex: 'driver_name', render: (v) => v || '-' },
+                    {
+                      title: '状态',
+                      dataIndex: 'status',
+                      width: 90,
+                      render: (s) => <Tag color={STATUS_MAP[s]?.color}>{STATUS_MAP[s]?.text || s}</Tag>
+                    }
+                  ]}
+                />
+              </Card>
+            )}
+
+            {reportPreview.tasks.length > 0 && (
+              <Card size="small" title={<Space><CheckCircleOutlined /> 整改任务明细</Space>} style={{ marginTop: 16 }}>
+                <Table
+                  size="small"
+                  rowKey="id"
+                  dataSource={reportPreview.tasks.slice(0, 10)}
+                  pagination={false}
+                  columns={[
+                    { title: '任务', dataIndex: 'title' },
+                    { title: '所属事件', dataIndex: 'incident_type', render: (v) => v || '-', width: 100 },
+                    { title: '负责人', dataIndex: 'assignee', render: (v) => v || '-', width: 90 },
+                    { title: '截止', dataIndex: 'due_date', render: (v) => v || '-', width: 110 },
+                    {
+                      title: '状态',
+                      dataIndex: 'status',
+                      width: 90,
+                      render: (s) => s === 'completed'
+                        ? <Tag color="green" icon={<CheckCircleOutlined />}>已完成</Tag>
+                        : s === 'in_progress'
+                        ? <Tag color="blue" icon={<ClockCircleOutlined />}>进行中</Tag>
+                        : <Tag color="orange" icon={<CloseCircleOutlined />}>待处理</Tag>
+                    }
+                  ]}
+                />
+              </Card>
+            )}
+          </div>
+        ) : (
+          <div style={{ textAlign: 'center', padding: '60px 0', color: '#999' }}>
+            <FileTextOutlined style={{ fontSize: 48, marginBottom: 12 }} />
+            <Paragraph>请选择月份或日期范围后点击「生成预览」</Paragraph>
+          </div>
+        )}
       </Modal>
     </div>
   )

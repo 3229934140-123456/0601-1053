@@ -99,18 +99,21 @@ export const PlanService = {
   },
   async create(data: Partial<TrainingPlan>): Promise<any> {
     return execute(
-      'INSERT INTO training_plans (id, course_id, route, vehicle_type, plan_date, plan_time, location, status, reminder_enabled) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
-      [data.id, data.course_id, data.route, data.vehicle_type, data.plan_date, data.plan_time, data.location, data.status || 'pending', data.reminder_enabled ?? 1]
+      'INSERT INTO training_plans (id, course_id, route, vehicle_type, plan_date, plan_time, location, status, reminder_enabled, batch_no) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+      [data.id, data.course_id, data.route, data.vehicle_type, data.plan_date, data.plan_time, data.location, data.status || 'pending', data.reminder_enabled ?? 1, data.batch_no || null]
     )
   },
   async update(id: string, data: Partial<TrainingPlan>): Promise<any> {
     return execute(
-      'UPDATE training_plans SET course_id=?, route=?, vehicle_type=?, plan_date=?, plan_time=?, location=?, status=?, reminder_enabled=? WHERE id=?',
-      [data.course_id, data.route, data.vehicle_type, data.plan_date, data.plan_time, data.location, data.status, data.reminder_enabled, id]
+      'UPDATE training_plans SET course_id=?, route=?, vehicle_type=?, plan_date=?, plan_time=?, location=?, status=?, reminder_enabled=?, batch_no=? WHERE id=?',
+      [data.course_id, data.route, data.vehicle_type, data.plan_date, data.plan_time, data.location, data.status, data.reminder_enabled, data.batch_no || null, id]
     )
   },
   async delete(id: string): Promise<any> {
     return execute('DELETE FROM training_plans WHERE id = ?', [id])
+  },
+  async deleteByBatch(batchNo: string): Promise<any> {
+    return execute('DELETE FROM training_plans WHERE batch_no = ?', [batchNo])
   },
   async getAttendance(planId: string): Promise<TrainingAttendance[]> {
     return query<TrainingAttendance>(

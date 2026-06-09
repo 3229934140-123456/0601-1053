@@ -2,7 +2,7 @@ import { useState, useEffect } from 'react'
 import { useNavigate } from 'react-router-dom'
 import {
   Table, Button, Space, Tag, Modal, Form, Select, DatePicker, TimePicker,
-  Input, Switch, message, Popconfirm, Calendar, Card, Badge, Tooltip, Checkbox
+  Input, Switch, message, Popconfirm, Calendar, Card, Badge, Tooltip, Checkbox, Alert, Row, Col, InputNumber
 } from 'antd'
 import {
   PlusOutlined,
@@ -37,13 +37,21 @@ export default function TrainingPlans() {
   const [drivers, setDrivers] = useState<Driver[]>([])
   const [loading, setLoading] = useState(false)
   const [modalOpen, setModalOpen] = useState(false)
+  const [batchModalOpen, setBatchModalOpen] = useState(false)
   const [attendanceOpen, setAttendanceOpen] = useState(false)
   const [editingPlan, setEditingPlan] = useState<TrainingPlan | null>(null)
   const [currentPlan, setCurrentPlan] = useState<TrainingPlan | null>(null)
   const [attendanceList, setAttendanceList] = useState<TrainingAttendance[]>([])
   const [calendarMode, setCalendarMode] = useState<'list' | 'calendar'>('list')
   const [form] = Form.useForm()
+  const [batchForm] = Form.useForm()
   const [filterForm] = Form.useForm()
+  const [selectedBatch, setSelectedBatch] = useState<string | ''>('')
+
+  const batchOptions = Array.from(new Set(allPlans.map(p => p.batch_no).filter(Boolean) as string[])).map(b => ({
+    label: `${b} (${allPlans.filter(p => p.batch_no === b).length}场)`,
+    value: b
+  }))
 
   useEffect(() => {
     loadAllData()
@@ -83,12 +91,17 @@ export default function TrainingPlans() {
       filtered = filtered.filter(p => p.status === values.status)
     }
 
+    if (values.batch_no) {
+      filtered = filtered.filter(p => p.batch_no === values.batch_no)
+    }
+
     setPlans(filtered)
     message.success(`查询完成，共 ${filtered.length} 条记录`)
   }
 
   function handleReset() {
     filterForm.resetFields()
+    setSelectedBatch('')
     setPlans(allPlans)
     message.info('已重置筛选条件，显示全部数据')
   }
@@ -140,6 +153,76 @@ export default function TrainingPlans() {
     await PlanService.delete(id)
     message.success('已删除')
     loadAllData()
+  }
+
+  function openBatchCreate() {
+    batchForm.resetFields()
+    batchForm.setFieldsValue({
+      reminder_enabled: true,
+      status: 'pending',
+      start_date: dayjs()
+    })
+    setBatchModalOpen(true)
+  }
+
+  async function handleBatchSubmit() {
+    try {
+      const values = await batchForm.validateFields()
+      const batchNo = `BATCH${dayjs().format('YYYYMMDDHHmmss')}`
+      const routes: string[] = values.routes || []
+      const vehicleTypes: string[] = values.vehicle_types || []
+      const startDate = values.start_date
+      const daysCount = values.days_count || 1
+      const interval = values.interval_days || 0
+
+      if (routes.length === 0 || vehicleTypes.length === 0) {
+        message.warning('请至少选择一条线路和一种车型')
+        return
+      }
+
+      let createdCount = 0
+      for (let i = 0; i < daysCount; i++) {
+        const planDate = startDate.add(i * (interval + 1), 'day')
+        for (const route of routes) {
+          for (const vt of vehicleTypes) {
+            await PlanService.create({
+              id: uuidv4(),
+              course_id: values.course_id,
+              route,
+              vehicle_type: vt,
+              plan_date: planDate.format('YYYY-MM-DD'),
+              plan_time: values.plan_time ? values.plan_time.format('HH:mm') : '',
+              location: values.location,
+              status: values.status || 'pending',
+              reminder_enabled: values.reminder_enabled ? 1 : 0,
+              batch_no: batchNo
+            })
+            createdCount++
+          }
+        }
+      }
+
+      message.success(`批量排课成功！共生成 ${createdCount} 场培训计划，批次号：${batchNo}`)
+      setBatchModalOpen(false)
+      loadAllData()
+    } catch (e) {
+      console.error(e)
+    }
+  }
+
+  async function handleDeleteBatch(batchNo: string) {
+    Modal.confirm({
+      title: '撤销整批计划',
+      content: `确定要撤销批次「${batchNo}」的全部培训计划吗？`,
+      okText: '确认撤销',
+      okType: 'danger',
+      onOk: async () => {
+        await PlanService.deleteByBatch(batchNo)
+        setSelectedBatch('')
+        message.success('已撤销该批次全部计划')
+        loadAllData()
+      }
+    })
   }
 
   async function openAttendance(plan: TrainingPlan) {
@@ -214,26 +297,44 @@ export default function TrainingPlans() {
         </a>
       )
     },
-    { title: '适用线路', dataIndex: 'route', width: 150 },
-    { title: '适用车型', dataIndex: 'vehicle_type', width: 130 },
+    { title: '适用线路', dataIndex: 'route', width: 130 },
+    { title: '适用车型', dataIndex: 'vehicle_type', width: 110 },
+    {
+      title: '批次',
+      dataIndex: 'batch_no',
+      width: 170,
+      render: (v, record) => v ? (
+        <Space>
+          <Tag color="purple">{v}</Tag>
+          <Button
+            type="link"
+            size="small"
+            danger
+            onClick={() => handleDeleteBatch(v)}
+          >
+            撤销整批
+          </Button>
+        </Space>
+      ) : <span style={{ color: '#999' }}>-</span>
+    },
     {
       title: '培训日期',
       dataIndex: 'plan_date',
       width: 120,
       render: (v) => dayjs(v).format('YYYY-MM-DD')
     },
-    { title: '培训时间', dataIndex: 'plan_time', width: 100 },
-    { title: '培训地点', dataIndex: 'location', width: 150 },
+    { title: '培训时间', dataIndex: 'plan_time', width: 90 },
+    { title: '培训地点', dataIndex: 'location', width: 120 },
     {
       title: '签到提醒',
       dataIndex: 'reminder_enabled',
-      width: 100,
+      width: 90,
       render: (v) => v ? <Tag color="blue"><BellOutlined /> 已开启</Tag> : <Tag color="default">已关闭</Tag>
     },
     {
       title: '状态',
       dataIndex: 'status',
-      width: 100,
+      width: 90,
       render: (status) => {
         const s = STATUS_MAP[status]
         return <Tag color={s.color}>{s.text}</Tag>
@@ -242,11 +343,11 @@ export default function TrainingPlans() {
     {
       title: '操作',
       key: 'action',
-      width: 240,
+      width: 200,
       render: (_, record) => (
         <Space size="small">
           <Button type="link" size="small" icon={<CheckInOutlined />} onClick={() => openAttendance(record as TrainingPlan)}>
-            签到管理
+            签到
           </Button>
           <Button type="link" size="small" icon={<EditOutlined />} onClick={() => openEdit(record as TrainingPlan)}>
             编辑
@@ -269,6 +370,9 @@ export default function TrainingPlans() {
             onClick={() => setCalendarMode(calendarMode === 'list' ? 'calendar' : 'list')}
           >
             {calendarMode === 'list' ? '日历视图' : '列表视图'}
+          </Button>
+          <Button icon={<PlusOutlined />} onClick={openBatchCreate}>
+            批量排课
           </Button>
           <Button type="primary" icon={<PlusOutlined />} onClick={openCreate}>
             新建培训计划
@@ -304,6 +408,14 @@ export default function TrainingPlans() {
                   ]}
                 />
               </Form.Item>
+              <Form.Item name="batch_no" label="批次">
+                <Select
+                  allowClear
+                  style={{ width: 220 }}
+                  placeholder="按批次筛选"
+                  options={batchOptions}
+                />
+              </Form.Item>
               <Form.Item>
                 <Button type="primary" onClick={handleSearch}>查询</Button>
                 <Button style={{ marginLeft: 8 }} onClick={handleReset}>重置</Button>
@@ -326,6 +438,110 @@ export default function TrainingPlans() {
           <Calendar dateCellRender={dateCellRender} />
         </Card>
       )}
+
+      <Modal
+        title="批量排课"
+        open={batchModalOpen}
+        onOk={handleBatchSubmit}
+        onCancel={() => setBatchModalOpen(false)}
+        width={640}
+        okText="确认生成"
+        cancelText="取消"
+      >
+        <Form form={batchForm} layout="vertical" style={{ marginTop: 16 }}>
+          <Form.Item name="course_id" label="培训课程" rules={[{ required: true, message: '请选择课程' }]}>
+            <Select placeholder="请选择培训课程">
+              {courses.map(c => (
+                <Select.Option key={c.id} value={c.id}>
+                  {c.title} <Tag color="blue" style={{ marginLeft: 8 }}>{c.category}</Tag>
+                </Select.Option>
+              ))}
+            </Select>
+          </Form.Item>
+          <Form.Item name="routes" label="适用线路（多选）" rules={[{ required: true, message: '请选择适用线路' }]}>
+            <Select
+              mode="multiple"
+              placeholder="请选择或输入适用线路，可多选"
+              style={{ width: '100%' }}
+              options={[
+                { label: '京沪高速', value: '京沪高速' },
+                { label: '京台高速', value: '京台高速' },
+                { label: '京港澳高速', value: '京港澳高速' },
+                { label: '京昆高速', value: '京昆高速' },
+                { label: '大广高速', value: '大广高速' },
+                { label: '全部线路', value: '全部线路' }
+              ]}
+              allowClear
+            />
+          </Form.Item>
+          <Form.Item name="vehicle_types" label="适用车型（多选）" rules={[{ required: true, message: '请选择适用车型' }]}>
+            <Select
+              mode="multiple"
+              placeholder="请选择或输入适用车型，可多选"
+              style={{ width: '100%' }}
+              options={[
+                { label: '大型客车', value: '大型客车' },
+                { label: '中型客车', value: '中型客车' },
+                { label: '重型货车', value: '重型货车' },
+                { label: '中型货车', value: '中型货车' },
+                { label: '轻型货车', value: '轻型货车' },
+                { label: '全部车型', value: '全部车型' }
+              ]}
+              allowClear
+            />
+          </Form.Item>
+          <Row gutter={16}>
+            <Col span={8}>
+              <Form.Item name="start_date" label="起始日期" rules={[{ required: true, message: '请选择起始日期' }]}>
+                <DatePicker style={{ width: '100%' }} />
+              </Form.Item>
+            </Col>
+            <Col span={8}>
+              <Form.Item name="days_count" label="排课天数" rules={[{ required: true, message: '请输入天数' }]}>
+                <InputNumber min={1} max={30} style={{ width: '100%' }} placeholder="连续多少天" />
+              </Form.Item>
+            </Col>
+            <Col span={8}>
+              <Form.Item name="interval_days" label="间隔天数">
+                <InputNumber min={0} max={14} style={{ width: '100%' }} placeholder="两次排课间隔" />
+              </Form.Item>
+            </Col>
+          </Row>
+          <Row gutter={16}>
+            <Col span={12}>
+              <Form.Item name="plan_time" label="培训时间">
+                <TimePicker style={{ width: '100%' }} format="HH:mm" />
+              </Form.Item>
+            </Col>
+            <Col span={12}>
+              <Form.Item name="location" label="培训地点" rules={[{ required: true, message: '请输入培训地点' }]}>
+                <Input placeholder="如：总部培训室A" />
+              </Form.Item>
+            </Col>
+          </Row>
+          <Row gutter={16}>
+            <Col span={12}>
+              <Form.Item name="status" label="初始状态">
+                <Select style={{ width: '100%' }}>
+                  <Select.Option value="pending">待开展</Select.Option>
+                  <Select.Option value="in_progress">进行中</Select.Option>
+                </Select>
+              </Form.Item>
+            </Col>
+            <Col span={12}>
+              <Form.Item name="reminder_enabled" label="签到提醒" valuePropName="checked">
+                <Switch checkedChildren="开启" unCheckedChildren="关闭" defaultChecked />
+              </Form.Item>
+            </Col>
+          </Row>
+          <Alert
+            type="info"
+            showIcon
+            message="将根据选择的线路×车型×天数生成多场培训计划"
+            description="例如：2条线路 × 2种车型 × 3天 = 12场培训计划，系统会自动生成批次号便于统一管理和撤销。"
+          />
+        </Form>
+      </Modal>
 
       <Modal
         title={editingPlan ? '编辑培训计划' : '新建培训计划'}

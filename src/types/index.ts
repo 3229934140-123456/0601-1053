@@ -47,6 +47,7 @@ export interface TrainingPlan {
   location: string
   status: 'pending' | 'in_progress' | 'completed' | 'cancelled'
   reminder_enabled: number
+  batch_no?: string
   created_at: string
   course_title?: string
 }

@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef } from 'react'
-import { useParams, useNavigate } from 'react-router-dom'
+import { useParams, useNavigate, useLocation } from 'react-router-dom'
 import {
   Row, Col, Card, List, Avatar, Progress, Button, Tag, Modal, Radio,
   Space, Empty, message, Select, Typography, Divider
@@ -24,6 +24,7 @@ const { Title, Paragraph } = Typography
 export default function CoursePlayer() {
   const { id } = useParams<{ id: string }>()
   const navigate = useNavigate()
+  const location = useLocation() as any
   const videoRef = useRef<HTMLVideoElement>(null)
   const [courses, setCourses] = useState<TrainingCourse[]>([])
   const [exams, setExams] = useState<Exam[]>([])
@@ -43,6 +44,28 @@ export default function CoursePlayer() {
     loadDrivers()
     loadExams()
   }, [])
+
+  useEffect(() => {
+    if (location.state?.presetDriverId && drivers.length > 0) {
+      const matched = drivers.find(d => d.id === location.state.presetDriverId)
+      if (matched) setCurrentDriverId(matched.id)
+    }
+    if (location.state?.justGeneratedExamId && exams.length > 0) {
+      const matchedExam = exams.find(e => e.id === location.state.justGeneratedExamId)
+      if (matchedExam) {
+        const driverId = location.state.presetDriverId || currentDriverId
+        setTimeout(() => {
+          message.success('考试已生成，正在进入考试...')
+          navigate('/exams', {
+            state: {
+              autoStartExamId: matchedExam.id,
+              presetDriverId: driverId
+            }
+          })
+        }, 300)
+      }
+    }
+  }, [drivers, exams])
 
   async function loadExams() {
     const data = await ExamService.getAll()
@@ -149,18 +172,31 @@ export default function CoursePlayer() {
     if (!selectedCourse) return
     const matchedExam = exams.find(e => e.course_id === selectedCourse.id)
     if (matchedExam) {
-      navigate('/exams', { state: { autoStartExamId: matchedExam.id } })
+      navigate('/exams', {
+        state: {
+          autoStartExamId: matchedExam.id,
+          presetDriverId: currentDriverId,
+          returnToCourseId: selectedCourse.id
+        }
+      })
     } else {
       Modal.warning({
         title: '暂无对应考试',
         content: (
           <div>
             <p>当前课程「{selectedCourse.title}」尚未生成结业考试。</p>
-            <p>请前往「考试评估中心」→ 点击「从课程生成考试」先创建该课程的考试。</p>
+            <p>点击下方按钮，系统会自动预选这门课程，生成考试后将自动返回本页参加考试。</p>
           </div>
         ),
         okText: '前往生成考试',
-        onOk: () => navigate('/exams')
+        onOk: () => navigate('/exams', {
+          state: {
+            presetDriverId: currentDriverId,
+            presetCourseId: selectedCourse.id,
+            autoOpenGenerate: true,
+            returnToCourseId: selectedCourse.id
+          }
+        })
       })
     }
   }

@@ -76,6 +76,7 @@ function createTables() {
       location TEXT,
       status TEXT DEFAULT 'pending',
       reminder_enabled INTEGER DEFAULT 1,
+      batch_no TEXT,
       created_at TEXT DEFAULT CURRENT_TIMESTAMP,
       FOREIGN KEY (course_id) REFERENCES training_courses(id)
     );

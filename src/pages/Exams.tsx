@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef } from 'react'
-import { useLocation } from 'react-router-dom'
+import { useLocation, useNavigate } from 'react-router-dom'
 import {
   Table, Button, Space, Tag, Modal, Radio, Progress, Card, Row, Col,
   Result, Statistic, List, Avatar, Tabs, Select, Empty, message, Typography,
@@ -26,6 +26,7 @@ const { Title, Paragraph } = Typography
 
 export default function Exams() {
   const location = useLocation() as any
+  const navigate = useNavigate()
   const autoStartedRef = useRef(false)
   const [exams, setExams] = useState<Exam[]>([])
   const [courses, setCourses] = useState<TrainingCourse[]>([])
@@ -46,6 +47,10 @@ export default function Exams() {
   const [currentWrongResult, setCurrentWrongResult] = useState<ExamResult | null>(null)
   const [examSubmitted, setExamSubmitted] = useState(false)
   const [generateForm] = Form.useForm()
+  const [resultFilterForm] = Form.useForm()
+  const [resultDetailOpen, setResultDetailOpen] = useState(false)
+  const [currentResultDetail, setCurrentResultDetail] = useState<ExamResult | null>(null)
+  const [currentResultDetailQuestions, setCurrentResultDetailQuestions] = useState<any[]>([])
 
   useEffect(() => {
     loadData()
@@ -63,7 +68,12 @@ export default function Exams() {
     setExamResults(r)
     setDrivers(d)
     setCourses(c)
-    if (d.length > 0) setCurrentDriverId(d[0].id)
+
+    if (location.state?.presetDriverId && d.some((dr: Driver) => dr.id === location.state.presetDriverId)) {
+      setCurrentDriverId(location.state.presetDriverId)
+    } else if (d.length > 0) {
+      setCurrentDriverId(d[0].id)
+    }
     setLoading(false)
 
     if (location.state?.autoStartExamId && !autoStartedRef.current) {
@@ -74,7 +84,25 @@ export default function Exams() {
           startExam(targetExam)
           window.history.replaceState({}, document.title)
         }, 100)
+        return
       }
+    }
+
+    if (location.state?.autoOpenGenerate && !autoStartedRef.current) {
+      autoStartedRef.current = true
+      setTimeout(() => {
+        openGenerateExam()
+        if (location.state?.presetCourseId) {
+          generateForm.setFieldsValue({ course_id: location.state.presetCourseId })
+          const course = c.find((cc: TrainingCourse) => cc.id === location.state.presetCourseId)
+          if (course) {
+            try {
+              const qs = JSON.parse(course.questions || '[]')
+              generateForm.setFieldsValue({ question_count: Math.min(5, qs.length) })
+            } catch {}
+          }
+        }
+      }, 200)
     }
   }
 
@@ -112,8 +140,9 @@ export default function Exams() {
         ? questionList
         : questionList.slice(0, Math.min(values.question_count || 5, questionList.length))
 
+      const newExamId = uuidv4()
       await ExamService.create({
-        id: uuidv4(),
+        id: newExamId,
         course_id: values.course_id,
         title: `${course.title} - 结业考试`,
         questions: JSON.stringify(examQuestions),
@@ -123,7 +152,20 @@ export default function Exams() {
 
       message.success('考试生成成功！已出现在可参加考试列表中')
       setGenerateModalOpen(false)
-      loadData()
+      await loadData()
+
+      if (location.state?.returnToCourseId) {
+        const returnId = location.state.returnToCourseId
+        const presetDriver = location.state.presetDriverId
+        setTimeout(() => {
+          navigate(`/courses/${returnId}`, {
+            state: {
+              presetDriverId: presetDriver,
+              justGeneratedExamId: newExamId
+            }
+          })
+        }, 500)
+      }
     } catch (e) {
       console.error(e)
     }
@@ -223,6 +265,53 @@ export default function Exams() {
 
   const driverName = drivers.find(d => d.id === currentDriverId)?.name || ''
   const myResults = examResults.filter(r => r.driver_id === currentDriverId)
+  const [filteredResults, setFilteredResults] = useState<ExamResult[]>([])
+
+  function handleResultFilter() {
+    const values = resultFilterForm.getFieldsValue()
+    let filtered = [...examResults]
+    if (values.course_id) {
+      const courseExams = exams.filter(e => e.course_id === values.course_id).map(e => e.id)
+      filtered = filtered.filter(r => courseExams.includes(r.exam_id))
+    }
+    if (values.driver_id) {
+      filtered = filtered.filter(r => r.driver_id === values.driver_id)
+    }
+    if (values.passed !== undefined && values.passed !== 'all') {
+      if (values.passed === 1) filtered = filtered.filter(r => r.passed)
+      if (values.passed === 0) filtered = filtered.filter(r => !r.passed)
+    }
+    setFilteredResults(filtered)
+  }
+
+  function handleResultReset() {
+    resultFilterForm.resetFields()
+    setFilteredResults(examResults)
+  }
+
+  function viewResultDetail(result: ExamResult) {
+    setCurrentResultDetail(result)
+    const exam = exams.find(e => e.id === result.exam_id)
+    let allQuestions: any[] = []
+    if (exam) {
+      try {
+        const qs = JSON.parse(exam.questions || '[]')
+        let userAnswers: Record<string, string> = {}
+        try { userAnswers = JSON.parse(result.answers || '{}') } catch {}
+        allQuestions = qs.map((q: any) => ({
+          ...q,
+          userAnswer: userAnswers[q.id] || '',
+          isCorrect: (userAnswers[q.id] || '') === q.answer
+        }))
+      } catch {}
+    }
+    setCurrentResultDetailQuestions(allQuestions)
+    setResultDetailOpen(true)
+  }
+
+  useEffect(() => {
+    setFilteredResults(examResults)
+  }, [examResults])
 
   const examColumns = [
     {
@@ -368,67 +457,111 @@ export default function Exams() {
           },
           {
             key: '2',
-            label: `我的考试记录 (${myResults.length})`,
+            label: `考试记录 (${filteredResults.length})`,
             children: (
-              <Table
-                rowKey="id"
-                loading={loading}
-                dataSource={myResults}
-                pagination={{ pageSize: 8 }}
-                columns={[
-                  { title: '考试名称', dataIndex: 'exam_title', width: 260 },
-                  {
-                    title: '得分',
-                    dataIndex: 'score',
-                    width: 100,
-                    render: (v) => (
-                      <strong style={{ color: v >= 60 ? '#52c41a' : '#ff4d4f', fontSize: 16 }}>
-                        {v}分
-                      </strong>
-                    )
-                  },
-                  {
-                    title: '结果',
-                    dataIndex: 'passed',
-                    width: 100,
-                    render: (v) => v
-                      ? <Tag color="green" icon={<CheckCircleOutlined />}>合格</Tag>
-                      : <Tag color="red" icon={<CloseCircleOutlined />}>不合格</Tag>
-                  },
-                  {
-                    title: '证书编号',
-                    dataIndex: 'certificate_no',
-                    width: 220,
-                    render: (v) => v ? <span style={{ fontFamily: 'monospace', color: '#1677ff' }}>{v}</span> : '-'
-                  },
-                  { title: '完成时间', dataIndex: 'completed_at', width: 170 },
-                  {
-                    title: '操作',
-                    key: 'action',
-                    width: 200,
-                    render: (_, record) => (
+              <div>
+                <Card size="small" style={{ marginBottom: 16 }}>
+                  <Form form={resultFilterForm} layout="inline" onFinish={handleResultFilter}>
+                    <Form.Item name="course_id" label="课程">
+                      <Select
+                        allowClear
+                        placeholder="全部课程"
+                        style={{ width: 200 }}
+                      >
+                        {courses.map(c => (
+                          <Select.Option key={c.id} value={c.id}>{c.title}</Select.Option>
+                        ))}
+                      </Select>
+                    </Form.Item>
+                    <Form.Item name="driver_id" label="司机">
+                      <Select
+                        allowClear
+                        placeholder="全部司机"
+                        style={{ width: 200 }}
+                      >
+                        {drivers.map(d => (
+                          <Select.Option key={d.id} value={d.id}>{d.name} ({d.employee_no})</Select.Option>
+                        ))}
+                      </Select>
+                    </Form.Item>
+                    <Form.Item name="passed" label="是否通过">
+                      <Select
+                        allowClear
+                        placeholder="全部"
+                        style={{ width: 140 }}
+                      >
+                        <Select.Option value={1}>已通过</Select.Option>
+                        <Select.Option value={0}>未通过</Select.Option>
+                      </Select>
+                    </Form.Item>
+                    <Form.Item>
                       <Space>
-                        {!record.passed && (
-                          <Button size="small" onClick={() => reviewWrongAnswers(record as ExamResult)}>
-                            错题回看
-                          </Button>
-                        )}
-                        {record.passed && (
-                          <Button size="small" type="link" icon={<SafetyCertificateOutlined />} onClick={() => showCertificate(record as ExamResult)}>
-                            查看证书
-                          </Button>
-                        )}
-                        <Button size="small" icon={<ReloadOutlined />} onClick={() => {
-                          const exam = exams.find(e => e.id === record.exam_id)
-                          if (exam) startExam(exam)
-                        }}>
-                          重考
-                        </Button>
+                        <Button type="primary" htmlType="submit">查询</Button>
+                        <Button onClick={handleResultReset}>重置</Button>
                       </Space>
-                    )
-                  }
-                ]}
-              />
+                    </Form.Item>
+                  </Form>
+                </Card>
+                <Table
+                  rowKey="id"
+                  loading={loading}
+                  dataSource={filteredResults}
+                  pagination={{ pageSize: 8 }}
+                  columns={[
+                    { title: '司机', dataIndex: 'driver_name', width: 120 },
+                    { title: '考试名称', dataIndex: 'exam_title', width: 260 },
+                    {
+                      title: '得分',
+                      dataIndex: 'score',
+                      width: 100,
+                      render: (v) => (
+                        <strong style={{ color: v >= 60 ? '#52c41a' : '#ff4d4f', fontSize: 16 }}>
+                          {v}分
+                        </strong>
+                      )
+                    },
+                    {
+                      title: '结果',
+                      dataIndex: 'passed',
+                      width: 100,
+                      render: (v) => v
+                        ? <Tag color="green" icon={<CheckCircleOutlined />}>合格</Tag>
+                        : <Tag color="red" icon={<CloseCircleOutlined />}>不合格</Tag>
+                    },
+                    {
+                      title: '证书',
+                      dataIndex: 'certificate_no',
+                      width: 80,
+                      render: (v) => v
+                        ? <Tag color="blue" icon={<SafetyCertificateOutlined />}>已发</Tag>
+                        : <Tag color="default">无</Tag>
+                    },
+                    { title: '完成时间', dataIndex: 'completed_at', width: 170 },
+                    {
+                      title: '操作',
+                      key: 'action',
+                      width: 220,
+                      render: (_, record) => (
+                        <Space size="small">
+                          <Button size="small" onClick={() => viewResultDetail(record as ExamResult)}>
+                            答题详情
+                          </Button>
+                          {!record.passed && (
+                            <Button size="small" onClick={() => reviewWrongAnswers(record as ExamResult)}>
+                              错题
+                            </Button>
+                          )}
+                          {record.passed && (
+                            <Button size="small" type="link" icon={<SafetyCertificateOutlined />} onClick={() => showCertificate(record as ExamResult)}>
+                              证书
+                            </Button>
+                          )}
+                        </Space>
+                      )
+                    }
+                  ]}
+                />
+              </div>
             )
           }
         ]}
@@ -690,6 +823,134 @@ export default function Exams() {
             </Col>
           </Row>
         </Form>
+      </Modal>
+
+      <Modal
+        title={
+          <Space>
+            <FileTextOutlined style={{ color: '#1677ff' }} />
+            答题详情 - {currentResultDetail?.exam_title}
+            <Tag color={currentResultDetail?.passed ? 'green' : 'red'}>
+              {currentResultDetail?.passed ? '已通过' : '未通过'}
+            </Tag>
+            <Tag color="blue">{currentResultDetail?.driver_name}</Tag>
+            <Tag color="purple">{currentResultDetail?.score}分</Tag>
+          </Space>
+        }
+        open={resultDetailOpen}
+        onCancel={() => setResultDetailOpen(false)}
+        width={860}
+        footer={[
+          <Space key="footer">
+            {currentResultDetail?.passed && (
+              <Button icon={<SafetyCertificateOutlined />} onClick={() => showCertificate(currentResultDetail!)}>
+                查看证书
+              </Button>
+            )}
+            {!currentResultDetail?.passed && currentResultDetailQuestions.filter(q => !q.isCorrect).length > 0 && (
+              <Button onClick={() => reviewWrongAnswers(currentResultDetail!)}>
+                错题回看
+              </Button>
+            )}
+            <Button type="primary" onClick={() => setResultDetailOpen(false)}>
+              关闭
+            </Button>
+          </Space>
+        ]}
+      >
+        {currentResultDetail && (
+          <div>
+            <Row gutter={16} style={{ marginBottom: 16 }}>
+              <Col span={6}>
+                <Card size="small">
+                  <Statistic title="总题数" value={currentResultDetailQuestions.length} />
+                </Card>
+              </Col>
+              <Col span={6}>
+                <Card size="small">
+                  <Statistic
+                    title="答对"
+                    value={currentResultDetailQuestions.filter(q => q.isCorrect).length}
+                    valueStyle={{ color: '#52c41a' }}
+                  />
+                </Card>
+              </Col>
+              <Col span={6}>
+                <Card size="small">
+                  <Statistic
+                    title="答错"
+                    value={currentResultDetailQuestions.filter(q => !q.isCorrect).length}
+                    valueStyle={{ color: '#ff4d4f' }}
+                  />
+                </Card>
+              </Col>
+              <Col span={6}>
+                <Card size="small">
+                  <Statistic
+                    title="正确率"
+                    value={currentResultDetailQuestions.length > 0
+                      ? Math.round(currentResultDetailQuestions.filter(q => q.isCorrect).length / currentResultDetailQuestions.length * 100)
+                      : 0}
+                    suffix="%"
+                  />
+                </Card>
+              </Col>
+            </Row>
+            <Divider style={{ margin: '12px 0' }} />
+            <div style={{ maxHeight: 500, overflowY: 'auto', paddingRight: 8 }}>
+              {currentResultDetailQuestions.map((q, idx) => (
+                <Card
+                  key={idx}
+                  size="small"
+                  style={{ marginBottom: 12, borderLeft: q.isCorrect ? '3px solid #52c41a' : '3px solid #ff4d4f' }}
+                  title={
+                    <Space>
+                      <span style={{ color: q.isCorrect ? '#52c41a' : '#ff4d4f', fontWeight: 600 }}>
+                        {q.isCorrect ? '✓' : '✗'} Q{idx + 1}.
+                      </span>
+                      <span>{q.question}</span>
+                    </Space>
+                  }
+                >
+                  <Space direction="vertical" style={{ width: '100%' }}>
+                    {q.options?.map((opt: string, i: number) => {
+                      const label = ['A', 'B', 'C', 'D'][i]
+                      const isUser = label === q.userAnswer
+                      const isCorrect = label === q.answer
+                      let bg = 'transparent'
+                      if (isCorrect) bg = '#f6ffed'
+                      else if (isUser && !isCorrect) bg = '#fff1f0'
+                      return (
+                        <div
+                          key={i}
+                          style={{
+                            padding: '8px 12px',
+                            background: bg,
+                            borderRadius: 4,
+                            display: 'flex',
+                            justifyContent: 'space-between'
+                          }}
+                        >
+                          <span>{label}. {opt}</span>
+                          <Space>
+                            {isUser && <Tag color={isCorrect ? 'green' : 'red'}>您的选择</Tag>}
+                            {isCorrect && <Tag color="blue">正确答案</Tag>}
+                          </Space>
+                        </div>
+                      )
+                    })}
+                    {!q.isCorrect && q.explanation && (
+                      <div style={{ padding: 8, background: '#fffbe6', borderRadius: 4 }}>
+                        <span style={{ color: '#d48806', fontWeight: 600 }}>💡 解析：</span>
+                        {q.explanation}
+                      </div>
+                    )}
+                  </Space>
+                </Card>
+              ))}
+            </div>
+          </div>
+        )}
       </Modal>
 
       <Modal
