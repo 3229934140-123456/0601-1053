@@ -1,4 +1,5 @@
 import { useState, useEffect } from 'react'
+import { useNavigate } from 'react-router-dom'
 import {
   Table, Button, Space, Tag, Modal, Form, Input, DatePicker, Select,
   message, Popconfirm, Card, Descriptions, Tabs, List, Avatar, Progress,
@@ -14,16 +15,19 @@ import {
   CarOutlined,
   FileTextOutlined,
   SafetyCertificateOutlined,
-  ExclamationCircleOutlined
+  ExclamationCircleOutlined,
+  PlayCircleOutlined,
+  FileExportOutlined
 } from '@ant-design/icons'
 import dayjs from 'dayjs'
 import { v4 as uuidv4 } from 'uuid'
-import { DriverService, ProgressService, ExamService } from '@/services/db'
+import { DriverService, ProgressService, ExamService, PlanService, FileService } from '@/services/db'
 import type { Driver, DriverViolation, LearningProgress, ExamResult } from '@/types'
 
 const { TextArea } = Input
 
 export default function Drivers() {
+  const navigate = useNavigate()
   const [drivers, setDrivers] = useState<Driver[]>([])
   const [loading, setLoading] = useState(false)
   const [modalOpen, setModalOpen] = useState(false)
@@ -34,6 +38,7 @@ export default function Drivers() {
   const [violations, setViolations] = useState<DriverViolation[]>([])
   const [progressList, setProgressList] = useState<LearningProgress[]>([])
   const [examResults, setExamResults] = useState<ExamResult[]>([])
+  const [driverAttendance, setDriverAttendance] = useState<any[]>([])
   const [form] = Form.useForm()
   const [violationForm] = Form.useForm()
   const [searchText, setSearchText] = useState('')
@@ -51,15 +56,92 @@ export default function Drivers() {
 
   async function openDetail(driver: Driver) {
     setCurrentDriver(driver)
-    const [v, p, e] = await Promise.all([
+    const [v, p, e, a] = await Promise.all([
       DriverService.getViolations(driver.id),
       ProgressService.getByDriver(driver.id),
-      ExamService.getResults()
+      ExamService.getResults(),
+      PlanService.getAttendanceByDriver(driver.id)
     ])
     setViolations(v)
     setProgressList(p)
     setExamResults(e.filter(r => r.driver_id === driver.id))
+    setDriverAttendance(a)
     setDetailOpen(true)
+  }
+
+  function getAttendanceStatusTag(status: string) {
+    if (status === 'checked_in') return <Tag color="green">已签到</Tag>
+    if (status === 'absent') return <Tag color="red">缺勤</Tag>
+    return <Tag color="orange">待参加</Tag>
+  }
+
+  async function exportDriverArchive() {
+    if (!currentDriver) return
+    const d = currentDriver
+    let md = `# ${d.name} - 培训考试档案\n\n`
+    md += `**工号：** ${d.employee_no}  \n`
+    md += `**导出日期：** ${dayjs().format('YYYY-MM-DD HH:mm')}\n\n`
+
+    md += `---\n\n## 一、课程学习情况\n\n`
+    if (progressList.length === 0) {
+      md += `> 暂无课程学习记录\n\n`
+    } else {
+      md += `| 课程名称 | 分类 | 完成进度 | 完成状态 | 完成时间 |\n`
+      md += `| --- | --- | --- | --- | --- |\n`
+      for (const p of progressList) {
+        md += `| ${p.course_title || '-'} | ${p.course_category || '-'} | ${p.progress}% | ${p.completed ? '✅ 已完成' : '🔄 学习中'} | ${p.completed_at || '-'} |\n`
+      }
+      md += `\n`
+    }
+
+    md += `---\n\n## 二、考试成绩与证书\n\n`
+    if (examResults.length === 0) {
+      md += `> 暂无考试记录\n\n`
+    } else {
+      md += `| 考试名称 | 得分 | 是否通过 | 证书编号 | 完成时间 |\n`
+      md += `| --- | --- | --- | --- | --- |\n`
+      for (const r of examResults) {
+        md += `| ${r.exam_title || '-'} | ${r.score}分 | ${r.passed ? '✅ 合格' : '❌ 不合格'} | ${r.certificate_no || '-'} | ${r.completed_at || '-'} |\n`
+      }
+      md += `\n`
+    }
+
+    md += `---\n\n## 三、错题摘要\n\n`
+    const allWrong: any[] = []
+    for (const r of examResults) {
+      try {
+        const wrongList = r.wrong_answers ? JSON.parse(r.wrong_answers as any) : []
+        if (Array.isArray(wrongList)) {
+          for (const w of wrongList) {
+            allWrong.push({ ...w, exam_title: r.exam_title, completed_at: r.completed_at })
+          }
+        }
+      } catch (e) {
+        // ignore parse errors
+      }
+    }
+    if (allWrong.length === 0) {
+      md += `> 暂无错题记录，成绩表现优秀！\n\n`
+    } else {
+      allWrong.slice(0, 50).forEach((w, idx) => {
+        md += `### 错题 ${idx + 1}（${w.exam_title || '考试'} · ${w.completed_at || ''}）\n\n`
+        md += `**题目：** ${w.question || ''}\n\n`
+        md += `**你的答案：** ${w.user_answer || '(未作答)'}\n`
+        md += `**正确答案：** ${w.correct_answer || ''}\n`
+        if (w.explanation) md += `**错因解析：** ${w.explanation}\n`
+        md += `\n---\n\n`
+      })
+    }
+
+    try {
+      const defaultName = `${d.name}_培训考试档案_${dayjs().format('YYYYMMDD')}.md`
+      const ok = await FileService.saveReport(md, defaultName)
+      if (ok) message.success('培训考试档案已导出成功')
+      else message.warning('已取消导出')
+    } catch (e) {
+      console.error(e)
+      message.error('导出失败')
+    }
   }
 
   function openCreate() {
@@ -347,11 +429,18 @@ export default function Drivers() {
       </Modal>
 
       <Modal
-        title={currentDriver?.name + ' - 档案详情'}
+        title={
+          <Space>
+            <span>{currentDriver?.name} - 档案详情</span>
+            <Button size="small" icon={<FileExportOutlined />} onClick={exportDriverArchive}>
+              导出培训考试档案
+            </Button>
+          </Space>
+        }
         open={detailOpen}
         onCancel={() => setDetailOpen(false)}
         footer={null}
-        width={900}
+        width={950}
       >
         {currentDriver && (
           <Tabs
@@ -500,6 +589,54 @@ export default function Drivers() {
               },
               {
                 key: '4',
+                label: `培训计划参训 (${driverAttendance.length})`,
+                children: (
+                  <List
+                    dataSource={driverAttendance}
+                    locale={{ emptyText: '暂无参训计划，请在培训计划中安排该司机' }}
+                    renderItem={(item) => (
+                      <List.Item
+                        actions={item.course_id ? [
+                          <Button
+                            type="link"
+                            size="small"
+                            icon={<PlayCircleOutlined />}
+                            onClick={() => navigate(`/courses/${item.course_id}`)}
+                          >
+                            进入课程
+                          </Button>
+                        ] : []}
+                      >
+                        <List.Item.Meta
+                          avatar={
+                            <Avatar
+                              icon={item.status === 'checked_in' ? <SafetyCertificateOutlined /> : <FileTextOutlined />}
+                              style={{
+                                backgroundColor: item.status === 'checked_in' ? '#52c41a' : item.status === 'absent' ? '#ff4d4f' : '#fa8c16'
+                              }}
+                            />
+                          }
+                          title={
+                            <Space>
+                              <strong>{item.course_title || '未命名课程'}</strong>
+                              {getAttendanceStatusTag(item.status)}
+                            </Space>
+                          }
+                          description={
+                            <div>
+                              <div>📅 培训日期：{item.plan_date} {item.plan_time || ''}</div>
+                              <div>📍 {item.location || '-'} · {item.route || ''} {item.vehicle_type || ''}</div>
+                              {item.check_in_time && <div style={{ color: '#52c41a' }}>✓ 签到时间：{item.check_in_time}</div>}
+                            </div>
+                          }
+                        />
+                      </List.Item>
+                    )}
+                  />
+                )
+              },
+              {
+                key: '5',
                 label: `考试成绩 (${examResults.length})`,
                 children: (
                   <Table

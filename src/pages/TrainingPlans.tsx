@@ -120,6 +120,9 @@ export default function TrainingPlans() {
       plan_time: plan.plan_time ? dayjs(plan.plan_time, 'HH:mm') : null,
       reminder_enabled: !!plan.reminder_enabled
     })
+    PlanService.getAttendance(plan.id).then(list => {
+      form.setFieldsValue({ driver_ids: list.map(a => a.driver_id) })
+    })
     setModalOpen(true)
   }
 
@@ -127,10 +130,14 @@ export default function TrainingPlans() {
     try {
       const values = await form.validateFields()
       const data = {
-        ...values,
         id: editingPlan?.id || uuidv4(),
+        course_id: values.course_id,
+        route: values.route,
+        vehicle_type: values.vehicle_type,
         plan_date: values.plan_date.format('YYYY-MM-DD'),
         plan_time: values.plan_time ? values.plan_time.format('HH:mm') : '',
+        location: values.location,
+        status: values.status || 'pending',
         reminder_enabled: values.reminder_enabled ? 1 : 0,
         batch_no: editingPlan?.batch_no || `BATCH${dayjs().format('YYYYMMDDHHmmss')}`
       }
@@ -141,6 +148,21 @@ export default function TrainingPlans() {
       } else {
         await PlanService.create(data)
         message.success('培训计划已创建')
+      }
+
+      if (values.driver_ids && values.driver_ids.length > 0) {
+        const existing = editingPlan ? await PlanService.getAttendance(editingPlan.id) : []
+        const existingIds = new Set(existing.map(a => a.driver_id))
+        for (const driverId of values.driver_ids) {
+          if (!existingIds.has(driverId)) {
+            await PlanService.addAttendance({
+              id: uuidv4(),
+              plan_id: data.id,
+              driver_id: driverId,
+              status: 'pending'
+            })
+          }
+        }
       }
 
       setModalOpen(false)
@@ -581,6 +603,14 @@ export default function TrainingPlans() {
           </div>
           <Form.Item name="location" label="培训地点" rules={[{ required: true, message: '请输入培训地点' }]}>
             <Input placeholder="如：总部培训室A" />
+          </Form.Item>
+          <Form.Item name="driver_ids" label="参训司机" extra="可多选，计划创建后也可在签到管理中补充">
+            <Select
+              mode="multiple"
+              placeholder="请选择参训司机（可不选，后续在签到管理添加）"
+              optionFilterProp="label"
+              options={drivers.map(d => ({ label: `${d.name} (${d.employee_no})`, value: d.id }))}
+            />
           </Form.Item>
           <Form.Item name="status" label="状态" rules={[{ required: true }]}>
             <Select>

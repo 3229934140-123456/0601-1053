@@ -135,6 +135,18 @@ export const PlanService = {
       'UPDATE training_attendance SET status=?, check_in_time=? WHERE id=?',
       [status, checkInTime || null, id]
     )
+  },
+  async getAttendanceByDriver(driverId: string): Promise<any[]> {
+    return query<any>(
+      `SELECT a.*, tp.course_id, tp.plan_date, tp.plan_time, tp.location, tp.route, tp.vehicle_type, 
+              tc.title as course_title, tc.category as course_category
+       FROM training_attendance a 
+       LEFT JOIN training_plans tp ON a.plan_id = tp.id 
+       LEFT JOIN training_courses tc ON tp.course_id = tc.id 
+       WHERE a.driver_id = ?
+       ORDER BY tp.plan_date DESC`,
+      [driverId]
+    )
   }
 }
 

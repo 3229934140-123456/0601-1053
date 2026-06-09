@@ -47,7 +47,11 @@ export default function Incidents() {
   const [incidents, setIncidents] = useState<Incident[]>([])
   const [drivers, setDrivers] = useState<Driver[]>([])
   const [vehicles, setVehicles] = useState<Vehicle[]>([])
+  const [allTasks, setAllTasks] = useState<(CorrectiveTask & { incident_type?: string; incident_date?: string })[]>([])
   const [loading, setLoading] = useState(false)
+  const [viewMode, setViewMode] = useState<'incidents' | 'tasks'>('incidents')
+  const [taskFilterForm] = Form.useForm()
+  const [filteredTasks, setFilteredTasks] = useState<(CorrectiveTask & { incident_type?: string; incident_date?: string })[]>([])
   const [modalOpen, setModalOpen] = useState(false)
   const [editingIncident, setEditingIncident] = useState<Incident | null>(null)
   const [videoPath, setVideoPath] = useState('')
@@ -66,10 +70,15 @@ export default function Incidents() {
     completedTasks: number
     inProgressTasks: number
     pendingTasks: number
+    overdueTasks: number
     completionRate: number
     severityCount: Record<string, number>
     typesCount: Record<string, number>
-    riskPointCount: number
+    riskPoints: any[]
+    totalRiskPoints: number
+    riskSeverityCount: Record<string, number>
+    riskCategoryCount: Record<string, number>
+    assigneeStats: Record<string, { total: number; completed: number; overdue: number }>
   } | null>(null)
   const [reportContent, setReportContent] = useState('')
 
@@ -79,15 +88,63 @@ export default function Incidents() {
 
   async function loadData() {
     setLoading(true)
-    const [i, d, v] = await Promise.all([
+    const [i, d, v, t] = await Promise.all([
       IncidentService.getAll(),
       DriverService.getAll(),
-      VehicleService.getAll()
+      VehicleService.getAll(),
+      IncidentService.getAllTasks()
     ])
     setIncidents(i)
     setDrivers(d)
     setVehicles(v)
+    setAllTasks(t)
+    setFilteredTasks(t)
     setLoading(false)
+  }
+
+  function handleTaskFilter() {
+    const values = taskFilterForm.getFieldsValue()
+    const today = dayjs()
+    let list = [...allTasks]
+    if (values.assignee) {
+      list = list.filter(t => (t.assignee || '未分配') === values.assignee)
+    }
+    if (values.status && values.status !== 'all') {
+      list = list.filter(t => t.status === values.status)
+    }
+    if (values.due_status && values.due_status !== 'all') {
+      list = list.filter(t => {
+        if (!t.due_date) return values.due_status === 'none'
+        if (t.status === 'completed') return values.due_status === 'normal'
+        const isOverdue = dayjs(t.due_date).isBefore(today, 'day')
+        const daysLeft = dayjs(t.due_date).diff(today, 'day')
+        if (values.due_status === 'overdue') return isOverdue
+        if (values.due_status === 'soon') return !isOverdue && daysLeft <= 3
+        if (values.due_status === 'normal') return !isOverdue && daysLeft > 3
+        return true
+      })
+    }
+    setFilteredTasks(list)
+  }
+
+  function handleTaskReset() {
+    taskFilterForm.resetFields()
+    setFilteredTasks(allTasks)
+  }
+
+  function getDueTag(task: CorrectiveTask) {
+    if (task.status === 'completed') return <Tag color="success">已完成</Tag>
+    if (!task.due_date) return <Tag color="default">无截止</Tag>
+    const today = dayjs()
+    const isOverdue = dayjs(task.due_date).isBefore(today, 'day')
+    if (isOverdue) {
+      const days = today.diff(dayjs(task.due_date), 'day')
+      return <Tag color="red">已逾期 {days} 天</Tag>
+    }
+    const daysLeft = dayjs(task.due_date).diff(today, 'day')
+    if (daysLeft <= 3) return <Tag color="orange">仅剩 {daysLeft} 天</Tag>
+    if (daysLeft <= 7) return <Tag color="blue">剩 {daysLeft} 天</Tag>
+    return <Tag color="default">{daysLeft} 天后</Tag>
   }
 
   function openCreate() {
@@ -159,6 +216,7 @@ export default function Incidents() {
       IncidentService.getAllTasks(),
       IncidentService.getAllRiskPoints()
     ])
+    const today = dayjs()
     const periodIncidents = incidents.filter(i => {
       const d = dayjs(i.incident_date)
       return d.isAfter(start.subtract(1, 'day')) && d.isBefore(end.add(1, 'day'))
@@ -178,7 +236,17 @@ export default function Incidents() {
     const completedTasks = periodTasks.filter(t => t.status === 'completed').length
     const inProgressTasks = periodTasks.filter(t => t.status === 'in_progress').length
     const pendingTasks = periodTasks.filter(t => t.status === 'pending').length
+    const overdueTasks = periodTasks.filter(t => t.status !== 'completed' && t.due_date && dayjs(t.due_date).isBefore(today, 'day')).length
     const completionRate = totalTasks > 0 ? Math.round((completedTasks / totalTasks) * 100) : 0
+
+    const assigneeStats = periodTasks.reduce((acc: Record<string, { total: number; completed: number; overdue: number }>, t) => {
+      const key = t.assignee || '未分配'
+      if (!acc[key]) acc[key] = { total: 0, completed: 0, overdue: 0 }
+      acc[key].total++
+      if (t.status === 'completed') acc[key].completed++
+      if (t.status !== 'completed' && t.due_date && dayjs(t.due_date).isBefore(today, 'day')) acc[key].overdue++
+      return acc
+    }, {})
 
     const totalRiskPoints = periodRiskPoints.length
     const riskSeverityCount: Record<string, number> = {
@@ -212,7 +280,9 @@ export default function Incidents() {
       completedTasks,
       inProgressTasks,
       pendingTasks,
+      overdueTasks,
       completionRate,
+      assigneeStats,
       severityCount,
       typesCount,
       riskPoints: periodRiskPoints,
@@ -240,7 +310,29 @@ export default function Incidents() {
     report += `- 已完成：${data.completedTasks} 项\n`
     report += `- 进行中：${data.inProgressTasks} 项\n`
     report += `- 待处理：${data.pendingTasks} 项\n`
+    report += `- ⚠️ 已逾期：${data.overdueTasks} 项\n`
     report += `- 完成率：${data.completionRate}%\n\n`
+
+    if (Object.keys(data.assigneeStats).length > 0) {
+      report += `### 责任人完成情况\n\n`
+      report += `| 责任人 | 任务总数 | 已完成 | 已逾期 | 个人完成率 |\n`
+      report += `|--------|----------|--------|--------|----------|\n`
+      const sortedAssignees = Object.entries(data.assigneeStats).sort((a, b) => b[1].overdue - a[1].overdue || b[1].total - a[1].total)
+      sortedAssignees.forEach(([name, stat]) => {
+        const rate = stat.total > 0 ? Math.round(stat.completed / stat.total * 100) : 0
+        report += `| ${name} | ${stat.total} | ${stat.completed} | ${stat.overdue > 0 ? `⚠️ ${stat.overdue}` : '0'} | ${rate}% |\n`
+      })
+      report += `\n`
+    }
+
+    if (data.overdueTasks > 0) {
+      report += `### ⚠️ 逾期任务清单\n\n`
+      const overdueList = data.tasks.filter(t => t.status !== 'completed' && t.due_date && dayjs(t.due_date).isBefore(dayjs(), 'day'))
+      overdueList.forEach(t => {
+        report += `- **${t.title}**（负责人：${t.assignee || '未分配'}，截止：${t.due_date}，所属事件：${t.incident_type || '-'})\n`
+      })
+      report += `\n`
+    }
 
     if (data.totalTasks > 0) {
       report += `### 整改任务明细\n\n`
@@ -412,18 +504,37 @@ export default function Incidents() {
   return (
     <div className="page-container">
       <div className="page-header">
-        <div className="page-title">安全事件复盘</div>
+        <Space>
+          <div className="page-title" style={{ margin: 0 }}>安全事件复盘</div>
+          <Radio.Group
+            value={viewMode}
+            onChange={(e) => setViewMode(e.target.value)}
+            optionType="button"
+            buttonStyle="solid"
+          >
+            <Radio.Button value="incidents">
+              <AlertOutlined /> 事件列表
+            </Radio.Button>
+            <Radio.Button value="tasks">
+              <CheckCircleOutlined /> 整改任务看板 ({allTasks.length})
+            </Radio.Button>
+          </Radio.Group>
+        </Space>
         <Space>
           <Button icon={<FileExportOutlined />} onClick={openReportModal}>
             导出月度报告
           </Button>
-          <Button type="primary" icon={<PlusOutlined />} onClick={openCreate}>
-            登记事件
-          </Button>
+          {viewMode === 'incidents' && (
+            <Button type="primary" icon={<PlusOutlined />} onClick={openCreate}>
+              登记事件
+            </Button>
+          )}
         </Space>
       </div>
 
-      <Row gutter={16} style={{ marginBottom: 24 }}>
+      {viewMode === 'incidents' && (
+        <>
+          <Row gutter={16} style={{ marginBottom: 24 }}>
         <Col xs={12} sm={6}>
           <Card>
             <Statistic
@@ -472,6 +583,144 @@ export default function Incidents() {
         columns={columns as any}
         pagination={{ pageSize: 10, showSizeChanger: true }}
       />
+        </>
+      )}
+
+      {viewMode === 'tasks' && (
+        <>
+          <Card size="small" style={{ marginBottom: 16 }}>
+            <Form form={taskFilterForm} layout="inline" onFinish={handleTaskFilter}>
+              <Form.Item name="assignee" label="负责人">
+                <Select
+                  allowClear
+                  placeholder="全部负责人"
+                  style={{ width: 180 }}
+                  options={Array.from(new Set(allTasks.map(t => t.assignee || '未分配'))).map(a => ({ label: a, value: a }))}
+                />
+              </Form.Item>
+              <Form.Item name="status" label="任务状态">
+                <Select
+                  allowClear
+                  placeholder="全部状态"
+                  style={{ width: 160 }}
+                  options={[
+                    { label: '待处理', value: 'pending' },
+                    { label: '进行中', value: 'in_progress' },
+                    { label: '已完成', value: 'completed' }
+                  ]}
+                />
+              </Form.Item>
+              <Form.Item name="due_status" label="到期状态">
+                <Select
+                  allowClear
+                  placeholder="全部"
+                  style={{ width: 160 }}
+                  options={[
+                    { label: '已逾期', value: 'overdue' },
+                    { label: '即将到期(≤3天)', value: 'soon' },
+                    { label: '正常进行', value: 'normal' },
+                    { label: '无截止日期', value: 'none' }
+                  ]}
+                />
+              </Form.Item>
+              <Form.Item>
+                <Space>
+                  <Button type="primary" htmlType="submit">查询</Button>
+                  <Button onClick={handleTaskReset}>重置</Button>
+                </Space>
+              </Form.Item>
+            </Form>
+          </Card>
+
+          <Row gutter={12} style={{ marginBottom: 16 }}>
+            <Col xs={12} sm={6}>
+              <Card size="small">
+                <Statistic title="任务总数" value={filteredTasks.length} prefix={<FileTextOutlined />} />
+              </Card>
+            </Col>
+            <Col xs={12} sm={6}>
+              <Card size="small">
+                <Statistic
+                  title="已完成"
+                  value={filteredTasks.filter(t => t.status === 'completed').length}
+                  valueStyle={{ color: '#52c41a' }}
+                  prefix={<CheckCircleOutlined />}
+                />
+              </Card>
+            </Col>
+            <Col xs={12} sm={6}>
+              <Card size="small">
+                <Statistic
+                  title="进行中"
+                  value={filteredTasks.filter(t => t.status === 'in_progress').length}
+                  valueStyle={{ color: '#1677ff' }}
+                  prefix={<ClockCircleOutlined />}
+                />
+              </Card>
+            </Col>
+            <Col xs={12} sm={6}>
+              <Card size="small">
+                <Statistic
+                  title="已逾期"
+                  value={filteredTasks.filter(t => t.status !== 'completed' && t.due_date && dayjs(t.due_date).isBefore(dayjs(), 'day')).length}
+                  valueStyle={{ color: '#ff4d4f' }}
+                  prefix={<WarningOutlined />}
+                />
+              </Card>
+            </Col>
+          </Row>
+
+          <Table
+            rowKey="id"
+            loading={loading}
+            dataSource={filteredTasks}
+            pagination={{ pageSize: 10, showSizeChanger: true }}
+            columns={[
+              { title: '任务名称', dataIndex: 'title', ellipsis: true, width: 220 },
+              {
+                title: '所属事件',
+                dataIndex: 'incident_type',
+                width: 130,
+                render: (v) => v || <span style={{ color: '#999' }}>-</span>
+              },
+              { title: '负责人', dataIndex: 'assignee', width: 100, render: (v) => v || '未分配' },
+              { title: '截止日期', dataIndex: 'due_date', width: 120, render: (v) => v || '-' },
+              {
+                title: '到期状态',
+                width: 120,
+                render: (_: any, record: any) => getDueTag(record)
+              },
+              {
+                title: '任务状态',
+                dataIndex: 'status',
+                width: 100,
+                render: (s) => s === 'completed'
+                  ? <Tag color="green" icon={<CheckCircleOutlined />}>已完成</Tag>
+                  : s === 'in_progress'
+                  ? <Tag color="blue" icon={<ClockCircleOutlined />}>进行中</Tag>
+                  : <Tag color="orange" icon={<CloseCircleOutlined />}>待处理</Tag>
+              },
+              {
+                title: '操作',
+                key: 'action',
+                width: 140,
+                render: (_: any, record: any) => (
+                  <Space size="small">
+                    <Button
+                      type="link"
+                      size="small"
+                      icon={<EyeOutlined />}
+                      onClick={() => navigate(`/incidents/${record.incident_id}`)}
+                    >
+                      跳转复盘
+                    </Button>
+                  </Space>
+                )
+              }
+            ]}
+          />
+        </>
+      )}
 
       <Modal
         title={editingIncident ? '编辑安全事件' : '登记安全事件'}
@@ -757,6 +1006,10 @@ export default function Incidents() {
                       <span><Tag color="orange">待处理</Tag></span>
                       <strong>{reportPreview.pendingTasks} 项</strong>
                     </div>
+                    <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                      <span><Tag color="red">已逾期</Tag></span>
+                      <strong>{reportPreview.overdueTasks} 项 ⚠️</strong>
+                    </div>
                   </Space>
                 </Card>
               </Col>
@@ -779,6 +1032,31 @@ export default function Incidents() {
                 </Card>
               </Col>
             </Row>
+
+            {Object.keys(reportPreview.assigneeStats || {}).length > 0 && (
+              <Card size="small" title={<Space><CheckCircleOutlined /> 责任人完成情况（按逾期数排序）</Space>} style={{ marginBottom: 16 }}>
+                <Table
+                  size="small"
+                  rowKey="0"
+                  pagination={false}
+                  dataSource={Object.entries(reportPreview.assigneeStats).sort((a, b) => b[1].overdue - a[1].overdue || b[1].total - a[1].total)}
+                  columns={[
+                    { title: '责任人', dataIndex: '0', render: (v) => <strong>{v}</strong>, width: 120 },
+                    { title: '任务总数', dataIndex: ['1', 'total'], width: 90, align: 'center' },
+                    { title: '已完成', dataIndex: ['1', 'completed'], width: 90, align: 'center', render: (v) => <span style={{ color: '#52c41a' }}>{v}</span> },
+                    { title: '已逾期', dataIndex: ['1', 'overdue'], width: 90, align: 'center', render: (v) => v > 0 ? <span style={{ color: '#ff4d4f', fontWeight: 600 }}>⚠️ {v}</span> : '0' },
+                    {
+                      title: '完成率',
+                      width: 160,
+                      render: (_: any, record: any) => {
+                        const rate = record[1].total > 0 ? Math.round(record[1].completed / record[1].total * 100) : 0
+                        return <Progress percent={rate} size="small" status={rate >= 80 ? 'success' : rate >= 50 ? 'normal' : 'exception'} />
+                      }
+                    }
+                  ]}
+                />
+              </Card>
+            )}
 
             {Object.keys(reportPreview.riskCategoryCount).length > 0 && (
               <Card size="small" title={<Space><WarningOutlined /> 风险类型分布（按数量排序）</Space>} style={{ marginBottom: 16 }}>
