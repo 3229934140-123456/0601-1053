@@ -78,12 +78,16 @@ export default function Exams() {
 
     if (location.state?.autoStartExamId && !autoStartedRef.current) {
       const targetExam = e.find((exam: Exam) => exam.id === location.state.autoStartExamId)
-      if (targetExam) {
+      const driverId = location.state?.presetDriverId || (d.length > 0 ? d[0].id : '')
+      if (targetExam && driverId) {
         autoStartedRef.current = true
+        if (driverId && d.some((dr: Driver) => dr.id === driverId)) {
+          setCurrentDriverId(driverId)
+        }
         setTimeout(() => {
-          startExam(targetExam)
+          startExam(targetExam, driverId)
           window.history.replaceState({}, document.title)
-        }, 100)
+        }, 150)
         return
       }
     }
@@ -171,10 +175,14 @@ export default function Exams() {
     }
   }
 
-  function startExam(exam: Exam) {
-    if (!currentDriverId) {
+  function startExam(exam: Exam, overrideDriverId?: string) {
+    const effectiveDriverId = overrideDriverId || currentDriverId
+    if (!effectiveDriverId) {
       message.warning('请先选择参考司机')
       return
+    }
+    if (overrideDriverId && overrideDriverId !== currentDriverId) {
+      setCurrentDriverId(overrideDriverId)
     }
     setCurrentExam(exam)
     try {
@@ -220,7 +228,8 @@ export default function Exams() {
           question: q.question,
           options: q.options,
           userAnswer,
-          correctAnswer: q.answer
+          correctAnswer: q.answer,
+          explanation: q.explanation || ''
         })
       }
     })
@@ -229,6 +238,7 @@ export default function Exams() {
     const passed = score >= currentExam.pass_score
     const certificateNo = passed ? `CERT${dayjs().format('YYYYMMDDHHmmss')}${uuidv4().substring(0, 4).toUpperCase()}` : ''
 
+    const driverInfo = drivers.find(d => d.id === currentDriverId)
     const result: Partial<ExamResult> = {
       id: uuidv4(),
       exam_id: currentExam.id,
@@ -238,7 +248,9 @@ export default function Exams() {
       answers: JSON.stringify(answers),
       wrong_answers: JSON.stringify(wrongList),
       completed_at: dayjs().format('YYYY-MM-DD HH:mm:ss'),
-      certificate_no: certificateNo
+      certificate_no: certificateNo,
+      exam_title: currentExam.title,
+      driver_name: driverInfo?.name || ''
     }
 
     await ExamService.submitResult(result)
@@ -250,11 +262,24 @@ export default function Exams() {
 
   function reviewWrongAnswers(result: ExamResult) {
     setCurrentWrongResult(result)
+    let list: any[] = []
     try {
-      setWrongQuestions(JSON.parse(result.wrong_answers || '[]'))
-    } catch {
-      setWrongQuestions([])
+      list = JSON.parse(result.wrong_answers || '[]')
+    } catch {}
+    const hasExplanation = list.length > 0 && list[0].explanation !== undefined
+    if (!hasExplanation) {
+      const exam = exams.find(e => e.id === result.exam_id)
+      if (exam) {
+        try {
+          const examQList: ExamQuestion[] = JSON.parse(exam.questions || '[]')
+          list = list.map(item => {
+            const matched = examQList.find(q => q.question === item.question)
+            return { ...item, explanation: matched?.explanation || '' }
+          })
+        } catch {}
+      }
     }
+    setWrongQuestions(list)
     setWrongReviewOpen(true)
   }
 
@@ -742,6 +767,20 @@ export default function Exams() {
                     )
                   }}
                 />
+                {item.explanation && (
+                  <div style={{
+                    marginTop: 8,
+                    padding: '8px 12px',
+                    background: '#fffbe6',
+                    borderLeft: '3px solid #faad14',
+                    borderRadius: 4,
+                    lineHeight: 1.6,
+                    color: '#614700'
+                  }}>
+                    <strong style={{ color: '#d48806' }}>💡 错因解析：</strong>
+                    {item.explanation}
+                  </div>
+                )}
               </div>
             )}
           />
@@ -969,7 +1008,7 @@ export default function Exams() {
           <h2>CERTIFICATE OF COMPLETION</h2>
           <div className="content">
             <p style={{ textIndent: '2em' }}>
-              兹证明 <span className="highlight">{driverName || '_______'}</span>
+              兹证明 <span className="highlight">{currentWrongResult?.driver_name || '_______'}</span>
               同志，已完成
               <span className="highlight">{currentWrongResult?.exam_title || '___________'}</span>
               培训课程的全部学习内容，并通过结业考核，成绩合格。

@@ -77,6 +77,7 @@ export interface ExamQuestion {
   question: string
   options: string[]
   answer: string
+  explanation?: string
 }
 
 export interface Exam {
@@ -128,6 +129,8 @@ export interface RiskPoint {
   description: string
   category: string
   severity: '高' | '中' | '低'
+  incident_date?: string
+  incident_type?: string
 }
 
 export interface CorrectiveTask {

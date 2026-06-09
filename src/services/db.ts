@@ -255,6 +255,14 @@ export const IncidentService = {
   async getRiskPoints(incidentId: string): Promise<RiskPoint[]> {
     return query<RiskPoint>('SELECT * FROM risk_points WHERE incident_id = ? ORDER BY timestamp', [incidentId])
   },
+  async getAllRiskPoints(): Promise<RiskPoint[]> {
+    return query<RiskPoint>(
+      `SELECT rp.*, i.incident_date, i.type as incident_type 
+       FROM risk_points rp 
+       LEFT JOIN incidents i ON rp.incident_id = i.id 
+       ORDER BY i.incident_date DESC, rp.timestamp`
+    )
+  },
   async addRiskPoint(data: Partial<RiskPoint>): Promise<any> {
     return execute(
       'INSERT INTO risk_points (id, incident_id, timestamp, description, category, severity) VALUES (?, ?, ?, ?, ?, ?)',

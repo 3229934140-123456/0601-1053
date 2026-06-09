@@ -131,7 +131,8 @@ export default function TrainingPlans() {
         id: editingPlan?.id || uuidv4(),
         plan_date: values.plan_date.format('YYYY-MM-DD'),
         plan_time: values.plan_time ? values.plan_time.format('HH:mm') : '',
-        reminder_enabled: values.reminder_enabled ? 1 : 0
+        reminder_enabled: values.reminder_enabled ? 1 : 0,
+        batch_no: editingPlan?.batch_no || `BATCH${dayjs().format('YYYYMMDDHHmmss')}`
       }
 
       if (editingPlan) {

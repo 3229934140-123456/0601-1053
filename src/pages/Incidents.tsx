@@ -155,7 +155,10 @@ export default function Incidents() {
   }
 
   async function buildReportData(start: dayjs.Dayjs, end: dayjs.Dayjs) {
-    const allTasks = await IncidentService.getAllTasks()
+    const [allTasks, allRiskPoints] = await Promise.all([
+      IncidentService.getAllTasks(),
+      IncidentService.getAllRiskPoints()
+    ])
     const periodIncidents = incidents.filter(i => {
       const d = dayjs(i.incident_date)
       return d.isAfter(start.subtract(1, 'day')) && d.isBefore(end.add(1, 'day'))
@@ -165,12 +168,28 @@ export default function Incidents() {
       const d = dayjs(t.incident_date)
       return d.isAfter(start.subtract(1, 'day')) && d.isBefore(end.add(1, 'day'))
     })
+    const periodRiskPoints = allRiskPoints.filter(rp => {
+      if (!rp.incident_date) return false
+      const d = dayjs(rp.incident_date)
+      return d.isAfter(start.subtract(1, 'day')) && d.isBefore(end.add(1, 'day'))
+    })
 
     const totalTasks = periodTasks.length
     const completedTasks = periodTasks.filter(t => t.status === 'completed').length
     const inProgressTasks = periodTasks.filter(t => t.status === 'in_progress').length
     const pendingTasks = periodTasks.filter(t => t.status === 'pending').length
     const completionRate = totalTasks > 0 ? Math.round((completedTasks / totalTasks) * 100) : 0
+
+    const totalRiskPoints = periodRiskPoints.length
+    const riskSeverityCount: Record<string, number> = {
+      '高': periodRiskPoints.filter(r => r.severity === '高').length,
+      '中': periodRiskPoints.filter(r => r.severity === '中').length,
+      '低': periodRiskPoints.filter(r => r.severity === '低').length
+    }
+    const riskCategoryCount = periodRiskPoints.reduce((acc: Record<string, number>, r) => {
+      acc[r.category] = (acc[r.category] || 0) + 1
+      return acc
+    }, {})
 
     const severityCount: Record<string, number> = {
       '轻微': periodIncidents.filter(i => i.severity === '轻微').length,
@@ -196,7 +215,10 @@ export default function Incidents() {
       completionRate,
       severityCount,
       typesCount,
-      riskPointCount: periodIncidents.length * 2
+      riskPoints: periodRiskPoints,
+      totalRiskPoints,
+      riskSeverityCount,
+      riskCategoryCount
     }
   }
 
@@ -231,14 +253,44 @@ export default function Incidents() {
       report += `\n`
     }
 
-    report += `## 三、事件明细\n\n`
+    report += `## 三、风险点统计\n\n`
+    report += `- 风险点总数：${data.totalRiskPoints} 个\n`
+    report += `- 高风险：${data.riskSeverityCount['高']} 个\n`
+    report += `- 中风险：${data.riskSeverityCount['中']} 个\n`
+    report += `- 低风险：${data.riskSeverityCount['低']} 个\n\n`
+
+    if (Object.keys(data.riskCategoryCount).length > 0) {
+      report += `### 风险类型分布\n\n`
+      const sortedCategories = Object.entries(data.riskCategoryCount).sort((a, b) => b[1] - a[1])
+      sortedCategories.forEach(([cat, count]) => {
+        report += `- **${cat}**：${count} 个\n`
+      })
+      report += `\n`
+    }
+
+    if (data.riskPoints && data.riskPoints.length > 0) {
+      report += `### 风险点明细\n\n`
+      report += `| 关联事件 | 发生时间 | 风险类型 | 等级 | 描述 |\n`
+      report += `|----------|----------|----------|------|------|\n`
+      data.riskPoints.slice(0, 20).forEach(rp => {
+        const sevText = rp.severity === '高' ? '🔴 高' : rp.severity === '中' ? '🟡 中' : '🟢 低'
+        report += `| ${rp.incident_type || '-'} | ${rp.timestamp || '-'} | ${rp.category} | ${sevText} | ${rp.description} |\n`
+      })
+      if (data.riskPoints.length > 20) {
+        report += `\n> 仅展示前 20 条，详见事件复盘记录\n\n`
+      } else {
+        report += `\n`
+      }
+    }
+
+    report += `## 四、事件明细\n\n`
     report += `| 日期 | 类型 | 严重程度 | 车辆 | 驾驶员 | 状态 |\n`
     report += `|------|------|----------|------|--------|------|\n`
     data.incidents.forEach(i => {
       report += `| ${i.incident_date} | ${i.type} | ${i.severity} | ${i.vehicle_no} | ${i.driver_name || '-'} | ${STATUS_MAP[i.status]?.text || i.status} |\n`
     })
 
-    report += `\n\n## 四、风险分析与建议\n\n`
+    report += `\n\n## 五、风险分析与建议\n\n`
     report += `### 主要风险点\n\n`
     const sortedTypes = Object.entries(data.typesCount).sort((a, b) => b[1] - a[1])
     sortedTypes.forEach(([type, count], idx) => {
@@ -638,7 +690,47 @@ export default function Incidents() {
             </Row>
 
             <Row gutter={12} style={{ marginBottom: 16 }}>
-              <Col span={12}>
+              <Col xs={12} sm={6}>
+                <Card size="small">
+                  <Statistic
+                    title="风险点总数"
+                    value={reportPreview.totalRiskPoints}
+                    valueStyle={{ color: '#ff4d4f' }}
+                    prefix={<WarningOutlined />}
+                  />
+                </Card>
+              </Col>
+              <Col xs={12} sm={6}>
+                <Card size="small">
+                  <Statistic
+                    title="高风险"
+                    value={reportPreview.riskSeverityCount['高']}
+                    valueStyle={{ color: '#ff4d4f' }}
+                  />
+                </Card>
+              </Col>
+              <Col xs={12} sm={6}>
+                <Card size="small">
+                  <Statistic
+                    title="中风险"
+                    value={reportPreview.riskSeverityCount['中']}
+                    valueStyle={{ color: '#fa8c16' }}
+                  />
+                </Card>
+              </Col>
+              <Col xs={12} sm={6}>
+                <Card size="small">
+                  <Statistic
+                    title="低风险"
+                    value={reportPreview.riskSeverityCount['低']}
+                    valueStyle={{ color: '#52c41a' }}
+                  />
+                </Card>
+              </Col>
+            </Row>
+
+            <Row gutter={12} style={{ marginBottom: 16 }}>
+              <Col span={8}>
                 <Card size="small" title={<Space><WarningOutlined /> 事件严重程度分布</Space>}>
                   <Space direction="vertical" style={{ width: '100%' }}>
                     {Object.entries(reportPreview.severityCount).map(([k, v]) => (
@@ -650,7 +742,7 @@ export default function Incidents() {
                   </Space>
                 </Card>
               </Col>
-              <Col span={12}>
+              <Col span={8}>
                 <Card size="small" title={<Space><ClockCircleOutlined /> 整改任务状态</Space>}>
                   <Space direction="vertical" style={{ width: '100%' }}>
                     <div style={{ display: 'flex', justifyContent: 'space-between' }}>
@@ -668,7 +760,43 @@ export default function Incidents() {
                   </Space>
                 </Card>
               </Col>
+              <Col span={8}>
+                <Card size="small" title={<Space><AlertOutlined /> 风险等级分布</Space>}>
+                  <Space direction="vertical" style={{ width: '100%' }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                      <span><Tag color="red">高风险</Tag></span>
+                      <strong>{reportPreview.riskSeverityCount['高']} 个</strong>
+                    </div>
+                    <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                      <span><Tag color="orange">中风险</Tag></span>
+                      <strong>{reportPreview.riskSeverityCount['中']} 个</strong>
+                    </div>
+                    <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                      <span><Tag color="green">低风险</Tag></span>
+                      <strong>{reportPreview.riskSeverityCount['低']} 个</strong>
+                    </div>
+                  </Space>
+                </Card>
+              </Col>
             </Row>
+
+            {Object.keys(reportPreview.riskCategoryCount).length > 0 && (
+              <Card size="small" title={<Space><WarningOutlined /> 风险类型分布（按数量排序）</Space>} style={{ marginBottom: 16 }}>
+                <List
+                  size="small"
+                  dataSource={Object.entries(reportPreview.riskCategoryCount).sort((a, b) => b[1] - a[1])}
+                  renderItem={([cat, count], idx) => (
+                    <List.Item>
+                      <Space>
+                        <Badge count={idx + 1} style={{ backgroundColor: idx === 0 ? '#ff4d4f' : idx === 1 ? '#fa8c16' : '#1677ff' }} />
+                        <span style={{ fontWeight: idx < 2 ? 600 : 400 }}>{cat}</span>
+                      </Space>
+                      <Tag color={idx < 2 ? 'red' : 'blue'}>{count} 个</Tag>
+                    </List.Item>
+                  )}
+                />
+              </Card>
+            )}
 
             {Object.keys(reportPreview.typesCount).length > 0 && (
               <Card size="small" title={<Space><AlertOutlined /> 事件类型统计（按发生次数排序）</Space>} style={{ marginBottom: 16 }}>
@@ -712,6 +840,33 @@ export default function Incidents() {
                       width: 90,
                       render: (s) => <Tag color={STATUS_MAP[s]?.color}>{STATUS_MAP[s]?.text || s}</Tag>
                     }
+                  ]}
+                />
+              </Card>
+            )}
+
+            {reportPreview.riskPoints && reportPreview.riskPoints.length > 0 && (
+              <Card size="small" title={<Space><WarningOutlined /> 风险点明细</Space>} style={{ marginTop: 16 }}>
+                <Table
+                  size="small"
+                  rowKey="id"
+                  dataSource={reportPreview.riskPoints.slice(0, 10)}
+                  pagination={false}
+                  columns={[
+                    { title: '关联事件', dataIndex: 'incident_type', render: (v) => v || '-', width: 110 },
+                    { title: '时间点', dataIndex: 'timestamp', render: (v) => v || '-', width: 90 },
+                    { title: '类型', dataIndex: 'category', width: 100 },
+                    {
+                      title: '等级',
+                      dataIndex: 'severity',
+                      width: 80,
+                      render: (v) => v === '高'
+                        ? <Tag color="red">高风险</Tag>
+                        : v === '中'
+                        ? <Tag color="orange">中风险</Tag>
+                        : <Tag color="green">低风险</Tag>
+                    },
+                    { title: '描述', dataIndex: 'description' }
                   ]}
                 />
               </Card>

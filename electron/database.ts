@@ -21,7 +21,18 @@ export function initializeDatabase() {
   db.pragma('foreign_keys = ON')
 
   createTables()
+  migrateDatabase()
   seedInitialData()
+}
+
+function migrateDatabase() {
+  if (!db) return
+  const columns = db.prepare("PRAGMA table_info(training_plans)").all() as any[]
+  const hasBatchNo = columns.some(c => c.name === 'batch_no')
+  if (!hasBatchNo) {
+    db.prepare('ALTER TABLE training_plans ADD COLUMN batch_no TEXT').run()
+    console.log('[DB Migration] Added batch_no column to training_plans')
+  }
 }
 
 function createTables() {
@@ -224,11 +235,11 @@ function seedInitialData() {
   ]
 
   const questionsSample = JSON.stringify([
-    { id: 'q1', question: '高速公路最高限速是多少？', options: ['A. 100km/h', 'B. 110km/h', 'C. 120km/h', 'D. 130km/h'], answer: 'C' },
-    { id: 'q2', question: '连续驾驶不得超过几小时？', options: ['A. 3小时', 'B. 4小时', 'C. 5小时', 'D. 6小时'], answer: 'B' },
-    { id: 'q3', question: '发生交通事故首先应该做什么？', options: ['A. 立即逃离', 'B. 保护现场并报警', 'C. 与对方理论', 'D. 继续行驶'], answer: 'B' },
-    { id: 'q4', question: '雨天行车应减速多少？', options: ['A. 10%', 'B. 20%', 'C. 30%以上', 'D. 不用减速'], answer: 'C' },
-    { id: 'q5', question: '驾驶员每2年需提交什么证明？', options: ['A. 工作证明', 'B. 身体条件证明', 'C. 收入证明', 'D. 居住证明'], answer: 'B' }
+    { id: 'q1', question: '高速公路最高限速是多少？', options: ['A. 100km/h', 'B. 110km/h', 'C. 120km/h', 'D. 130km/h'], answer: 'C', explanation: '根据《道路交通安全法》规定，高速公路最高车速不得超过每小时120公里。部分路段会根据实际情况调整，请以路旁限速标志为准。' },
+    { id: 'q2', question: '连续驾驶不得超过几小时？', options: ['A. 3小时', 'B. 4小时', 'C. 5小时', 'D. 6小时'], answer: 'B', explanation: '根据相关法规，连续驾驶机动车超过4小时未停车休息或停车休息时间少于20分钟的属于疲劳驾驶，每次停车休息应不少于20分钟。' },
+    { id: 'q3', question: '发生交通事故首先应该做什么？', options: ['A. 立即逃离', 'B. 保护现场并报警', 'C. 与对方理论', 'D. 继续行驶'], answer: 'B', explanation: '发生交通事故后，首先应立即停车、保护现场，如有人员伤亡应立即抢救伤员并报警，不得逃逸，逃逸将承担全部责任并追究刑事责任。' },
+    { id: 'q4', question: '雨天行车应减速多少？', options: ['A. 10%', 'B. 20%', 'C. 30%以上', 'D. 不用减速'], answer: 'C', explanation: '雨天路面湿滑，轮胎抓地力大幅下降，应至少降低30%车速行驶，加大跟车距离至正常的1.5-2倍，避免急刹车和急转弯。' },
+    { id: 'q5', question: '驾驶员每2年需提交什么证明？', options: ['A. 工作证明', 'B. 身体条件证明', 'C. 收入证明', 'D. 居住证明'], answer: 'B', explanation: '根据机动车驾驶证申领和使用规定，年龄在60周岁以上或持有特定准驾车型的驾驶人，需每2年提交一次身体条件证明。' }
   ])
 
   const courses = [
