@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef } from 'react'
-import { useParams } from 'react-router-dom'
+import { useParams, useNavigate } from 'react-router-dom'
 import {
   Row, Col, Card, List, Avatar, Progress, Button, Tag, Modal, Radio,
   Space, Empty, message, Select, Typography, Divider
@@ -16,15 +16,17 @@ import {
 } from '@ant-design/icons'
 import { v4 as uuidv4 } from 'uuid'
 import dayjs from 'dayjs'
-import { CourseService, DriverService, ProgressService } from '@/services/db'
-import type { TrainingCourse, Driver, LearningProgress, ExamQuestion } from '@/types'
+import { CourseService, DriverService, ProgressService, ExamService } from '@/services/db'
+import type { TrainingCourse, Driver, LearningProgress, ExamQuestion, Exam } from '@/types'
 
 const { Title, Paragraph } = Typography
 
 export default function CoursePlayer() {
   const { id } = useParams<{ id: string }>()
+  const navigate = useNavigate()
   const videoRef = useRef<HTMLVideoElement>(null)
   const [courses, setCourses] = useState<TrainingCourse[]>([])
+  const [exams, setExams] = useState<Exam[]>([])
   const [selectedCourse, setSelectedCourse] = useState<TrainingCourse | null>(null)
   const [drivers, setDrivers] = useState<Driver[]>([])
   const [currentDriverId, setCurrentDriverId] = useState<string>('')
@@ -39,7 +41,13 @@ export default function CoursePlayer() {
   useEffect(() => {
     loadCourses()
     loadDrivers()
+    loadExams()
   }, [])
+
+  async function loadExams() {
+    const data = await ExamService.getAll()
+    setExams(data)
+  }
 
   useEffect(() => {
     if (id) {
@@ -135,6 +143,26 @@ export default function CoursePlayer() {
     setCurrentQuestion(q)
     setQuestionAnswer('')
     setQuestionModalOpen(true)
+  }
+
+  function goToExam() {
+    if (!selectedCourse) return
+    const matchedExam = exams.find(e => e.course_id === selectedCourse.id)
+    if (matchedExam) {
+      navigate('/exams', { state: { autoStartExamId: matchedExam.id } })
+    } else {
+      Modal.warning({
+        title: '暂无对应考试',
+        content: (
+          <div>
+            <p>当前课程「{selectedCourse.title}」尚未生成结业考试。</p>
+            <p>请前往「考试评估中心」→ 点击「从课程生成考试」先创建该课程的考试。</p>
+          </div>
+        ),
+        okText: '前往生成考试',
+        onOk: () => navigate('/exams')
+      })
+    }
   }
 
   function handleSubmitAnswer() {
@@ -270,7 +298,7 @@ export default function CoursePlayer() {
                       <span style={{ color: '#999' }}><ClockCircleOutlined /> {selectedCourse.duration} 分钟</span>
                     </Space>
                   </div>
-                  <Button type="primary" icon={<BookOutlined />}>
+                  <Button type="primary" icon={<BookOutlined />} onClick={goToExam}>
                     开始考试
                   </Button>
                 </Space>
@@ -424,8 +452,17 @@ export default function CoursePlayer() {
             课程：{selectedCourse?.title}
           </Paragraph>
           <Space>
-            <Button type="primary">继续学习下一课</Button>
-            <Button>参加结业考试</Button>
+            <Button type="primary" onClick={() => {
+              setCompletionModalOpen(false)
+              const nextIdx = courses.findIndex(c => c.id === selectedCourse?.id) + 1
+              if (nextIdx < courses.length) {
+                setSelectedCourse(courses[nextIdx])
+                setAnsweredQuestions(new Set())
+              } else {
+                message.info('已是最后一门课程')
+              }
+            }}>继续学习下一课</Button>
+            <Button onClick={goToExam}>参加结业考试</Button>
           </Space>
         </div>
       </Modal>

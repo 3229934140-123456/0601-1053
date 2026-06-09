@@ -1,8 +1,9 @@
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useRef } from 'react'
+import { useLocation } from 'react-router-dom'
 import {
   Table, Button, Space, Tag, Modal, Radio, Progress, Card, Row, Col,
   Result, Statistic, List, Avatar, Tabs, Select, Empty, message, Typography,
-  Divider
+  Divider, Form, Input, InputNumber
 } from 'antd'
 import {
   FileTextOutlined,
@@ -13,17 +14,21 @@ import {
   ReloadOutlined,
   TeamOutlined,
   SafetyCertificateOutlined,
-  ClockCircleOutlined
+  ClockCircleOutlined,
+  PlusOutlined
 } from '@ant-design/icons'
 import dayjs from 'dayjs'
 import { v4 as uuidv4 } from 'uuid'
-import { ExamService, DriverService } from '@/services/db'
-import type { Exam, ExamResult, ExamQuestion, Driver } from '@/types'
+import { ExamService, DriverService, CourseService } from '@/services/db'
+import type { Exam, ExamResult, ExamQuestion, Driver, TrainingCourse } from '@/types'
 
 const { Title, Paragraph } = Typography
 
 export default function Exams() {
+  const location = useLocation() as any
+  const autoStartedRef = useRef(false)
   const [exams, setExams] = useState<Exam[]>([])
+  const [courses, setCourses] = useState<TrainingCourse[]>([])
   const [examResults, setExamResults] = useState<ExamResult[]>([])
   const [drivers, setDrivers] = useState<Driver[]>([])
   const [currentDriverId, setCurrentDriverId] = useState<string>('')
@@ -31,6 +36,7 @@ export default function Exams() {
   const [examModalOpen, setExamModalOpen] = useState(false)
   const [wrongReviewOpen, setWrongReviewOpen] = useState(false)
   const [certificateOpen, setCertificateOpen] = useState(false)
+  const [generateModalOpen, setGenerateModalOpen] = useState(false)
   const [currentExam, setCurrentExam] = useState<Exam | null>(null)
   const [questions, setQuestions] = useState<ExamQuestion[]>([])
   const [currentQIndex, setCurrentQIndex] = useState(0)
@@ -39,6 +45,7 @@ export default function Exams() {
   const [wrongQuestions, setWrongQuestions] = useState<any[]>([])
   const [currentWrongResult, setCurrentWrongResult] = useState<ExamResult | null>(null)
   const [examSubmitted, setExamSubmitted] = useState(false)
+  const [generateForm] = Form.useForm()
 
   useEffect(() => {
     loadData()
@@ -46,16 +53,80 @@ export default function Exams() {
 
   async function loadData() {
     setLoading(true)
-    const [e, r, d] = await Promise.all([
+    const [e, r, d, c] = await Promise.all([
       ExamService.getAll(),
       ExamService.getResults(),
-      DriverService.getAll()
+      DriverService.getAll(),
+      CourseService.getAll()
     ])
     setExams(e)
     setExamResults(r)
     setDrivers(d)
+    setCourses(c)
     if (d.length > 0) setCurrentDriverId(d[0].id)
     setLoading(false)
+
+    if (location.state?.autoStartExamId && !autoStartedRef.current) {
+      const targetExam = e.find((exam: Exam) => exam.id === location.state.autoStartExamId)
+      if (targetExam) {
+        autoStartedRef.current = true
+        setTimeout(() => {
+          startExam(targetExam)
+          window.history.replaceState({}, document.title)
+        }, 100)
+      }
+    }
+  }
+
+  function openGenerateExam() {
+    generateForm.resetFields()
+    generateForm.setFieldsValue({
+      pass_score: 60,
+      duration: 30
+    })
+    setGenerateModalOpen(true)
+  }
+
+  async function handleGenerateExam() {
+    try {
+      const values = await generateForm.validateFields()
+      const course = courses.find(c => c.id === values.course_id)
+      if (!course) {
+        message.error('请选择课程')
+        return
+      }
+
+      let questionList: ExamQuestion[] = []
+      try {
+        questionList = JSON.parse(course.questions || '[]')
+      } catch {
+        questionList = []
+      }
+
+      if (questionList.length === 0) {
+        message.warning('该课程暂无题目，请先在课程中添加题目')
+        return
+      }
+
+      const examQuestions = values.use_all
+        ? questionList
+        : questionList.slice(0, Math.min(values.question_count || 5, questionList.length))
+
+      await ExamService.create({
+        id: uuidv4(),
+        course_id: values.course_id,
+        title: `${course.title} - 结业考试`,
+        questions: JSON.stringify(examQuestions),
+        pass_score: values.pass_score,
+        duration: values.duration
+      })
+
+      message.success('考试生成成功！已出现在可参加考试列表中')
+      setGenerateModalOpen(false)
+      loadData()
+    } catch (e) {
+      console.error(e)
+    }
   }
 
   function startExam(exam: Exam) {
@@ -220,6 +291,9 @@ export default function Exams() {
       <div className="page-header">
         <div className="page-title">考试评估中心</div>
         <Space>
+          <Button type="primary" icon={<PlusOutlined />} onClick={openGenerateExam}>
+            从课程生成考试
+          </Button>
           <span><TeamOutlined /> 参考司机：</span>
           <Select
             value={currentDriverId}
@@ -541,6 +615,81 @@ export default function Exams() {
         ) : (
           <Empty description="暂无错题记录" />
         )}
+      </Modal>
+
+      <Modal
+        title="从课程生成考试"
+        open={generateModalOpen}
+        onOk={handleGenerateExam}
+        onCancel={() => setGenerateModalOpen(false)}
+        okText="生成考试"
+        cancelText="取消"
+        width={600}
+      >
+        <Form form={generateForm} layout="vertical" style={{ marginTop: 16 }}>
+          <Form.Item
+            name="course_id"
+            label="选择课程"
+            rules={[{ required: true, message: '请选择要生成考试的课程' }]}
+          >
+            <Select
+              placeholder="请选择课程"
+              onChange={(val) => {
+                const course = courses.find(c => c.id === val)
+                if (course) {
+                  try {
+                    const qs = JSON.parse(course.questions || '[]')
+                    generateForm.setFieldsValue({ question_count: Math.min(5, qs.length) })
+                  } catch {}
+                }
+              }}
+            >
+              {courses.map(c => {
+                let qCount = 0
+                try { qCount = JSON.parse(c.questions || '[]').length } catch {}
+                return (
+                  <Select.Option key={c.id} value={c.id}>
+                    <Space>
+                      {c.title}
+                      <Tag color="blue">{c.category}</Tag>
+                      <span style={{ color: '#999' }}>题库 {qCount} 题</span>
+                    </Space>
+                  </Select.Option>
+                )
+              })}
+            </Select>
+          </Form.Item>
+          <Form.Item name="use_all" label="抽题方式">
+            <Select style={{ width: '100%' }}>
+              <Select.Option value={false}>抽取部分题目</Select.Option>
+              <Select.Option value={true}>使用全部题目</Select.Option>
+            </Select>
+          </Form.Item>
+          <Form.Item
+            noStyle
+            shouldUpdate={(prev, curr) => prev.use_all !== curr.use_all}
+          >
+            {({ getFieldValue }) =>
+              !getFieldValue('use_all') ? (
+                <Form.Item name="question_count" label="题目数量" rules={[{ required: true, message: '请输入题数' }]}>
+                  <InputNumber min={1} max={50} style={{ width: '100%' }} placeholder="请输入题目数量" />
+                </Form.Item>
+              ) : null
+            }
+          </Form.Item>
+          <Row gutter={16}>
+            <Col span={12}>
+              <Form.Item name="pass_score" label="及格分数" rules={[{ required: true }]}>
+                <InputNumber min={0} max={100} style={{ width: '100%' }} />
+              </Form.Item>
+            </Col>
+            <Col span={12}>
+              <Form.Item name="duration" label="考试时长(分钟)" rules={[{ required: true }]}>
+                <InputNumber min={5} max={240} style={{ width: '100%' }} />
+              </Form.Item>
+            </Col>
+          </Row>
+        </Form>
       </Modal>
 
       <Modal

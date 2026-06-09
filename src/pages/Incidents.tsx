@@ -130,10 +130,15 @@ export default function Incidents() {
 
   async function exportMonthlyReport() {
     const now = dayjs()
+    const allTasks = await IncidentService.getAllTasks()
     const monthIncidents = incidents.filter(i => dayjs(i.incident_date).isSame(now, 'month'))
+    const monthTasks = allTasks.filter(t => t.incident_date && dayjs(t.incident_date).isSame(now, 'month'))
 
-    const totalTasks = monthIncidents.length * 2
-    const completedTasks = Math.floor(totalTasks * 0.6)
+    const totalTasks = monthTasks.length
+    const completedTasks = monthTasks.filter(t => t.status === 'completed').length
+    const inProgressTasks = monthTasks.filter(t => t.status === 'in_progress').length
+    const pendingTasks = monthTasks.filter(t => t.status === 'pending').length
+    const completionRate = totalTasks > 0 ? Math.round((completedTasks / totalTasks) * 100) : 0
 
     let report = `# ${now.format('YYYY年M月')} 车队安全月度报告\n\n`
     report += `## 一、总体概况\n\n`
@@ -141,12 +146,26 @@ export default function Incidents() {
     report += `- 本月安全事件：${monthIncidents.length} 起\n`
     report += `- 轻微事件：${monthIncidents.filter(i => i.severity === '轻微').length} 起\n`
     report += `- 一般事件：${monthIncidents.filter(i => i.severity === '一般').length} 起\n`
-    report += `- 严重事件：${monthIncidents.filter(i => i.severity === '严重').length} 起\n\n`
+    report += `- 严重事件：${monthIncidents.filter(i => i.severity === '严重').length} 起\n`
+    report += `- 重大事件：${monthIncidents.filter(i => i.severity === '重大').length} 起\n\n`
 
     report += `## 二、整改任务完成情况\n\n`
     report += `- 整改任务总数：${totalTasks} 项\n`
     report += `- 已完成：${completedTasks} 项\n`
-    report += `- 完成率：${Math.round(completedTasks / totalTasks * 100)}%\n\n`
+    report += `- 进行中：${inProgressTasks} 项\n`
+    report += `- 待处理：${pendingTasks} 项\n`
+    report += `- 完成率：${completionRate}%\n\n`
+
+    if (totalTasks > 0) {
+      report += `### 整改任务明细\n\n`
+      report += `| 任务 | 所属事件 | 负责人 | 截止日期 | 状态 |\n`
+      report += `|------|----------|--------|----------|------|\n`
+      monthTasks.forEach(t => {
+        const statusText = t.status === 'completed' ? '✅ 已完成' : t.status === 'in_progress' ? '🔄 进行中' : '⏳ 待处理'
+        report += `| ${t.title} | ${t.incident_type || '-'} | ${t.assignee || '-'} | ${t.due_date || '-'} | ${statusText} |\n`
+      })
+      report += `\n`
+    }
 
     report += `## 三、事件明细\n\n`
     report += `| 日期 | 类型 | 严重程度 | 车辆 | 驾驶员 | 状态 |\n`
@@ -157,15 +176,23 @@ export default function Incidents() {
 
     report += `\n\n## 四、风险分析与建议\n\n`
     report += `### 主要风险点\n\n`
-    report += `1. **疲劳驾驶**：本月发现疲劳驾驶预警事件，需加强排班管理和司机休息保障。\n`
-    report += `2. **跟车距离**：追尾事故反映安全车距意识不足，需专项培训。\n`
-    report += `3. **恶劣天气**：雨天路滑导致的货物倾斜事件，需完善应急预案。\n\n`
+    const typesCount = monthIncidents.reduce((acc: Record<string, number>, i) => {
+      acc[i.type] = (acc[i.type] || 0) + 1
+      return acc
+    }, {})
+    const sortedTypes = Object.entries(typesCount).sort((a, b) => b[1] - a[1])
+    sortedTypes.forEach(([type, count], idx) => {
+      report += `${idx + 1}. **${type}**：本月发生 ${count} 起，需重点关注。\n`
+    })
+    if (sortedTypes.length === 0) {
+      report += `本月未发生安全事件，整体形势良好，请继续保持。\n`
+    }
 
-    report += `### 下月重点工作\n\n`
-    report += `1. 开展高速公路安全驾驶专项培训（计划覆盖全部司机）\n`
-    report += `2. 完成所有车辆安全车距检测系统的检查\n`
-    report += `3. 优化夜间运输排班制度，避免疲劳驾驶\n`
-    report += `4. 组织雨天及恶劣天气应急演练\n\n`
+    report += `\n### 下月重点工作\n\n`
+    report += `1. 持续开展驾驶员安全培训，确保培训覆盖率100%\n`
+    report += `2. 跟踪未完成的 ${pendingTasks + inProgressTasks} 项整改任务，确保按期闭环\n`
+    report += `3. 加强车辆日常安全检查，重点抽查 ${totalTasks > 0 ? Math.ceil(totalTasks / 2) : 5} 台重点车辆\n`
+    report += `4. 针对本月高频事件类型组织专项演练\n\n`
 
     report += `---\n\n`
     report += `报告生成时间：${now.format('YYYY-MM-DD HH:mm:ss')}\n`
@@ -173,7 +200,7 @@ export default function Incidents() {
 
     const saved = await FileService.saveReport(report, `月度安全报告_${now.format('YYYYMM')}.md`)
     if (saved) {
-      message.success('月度安全报告已导出')
+      message.success(`月度安全报告已导出！包含 ${monthIncidents.length} 起事件、${totalTasks} 项整改任务，完成率 ${completionRate}%`)
     } else {
       message.error('导出失败')
     }

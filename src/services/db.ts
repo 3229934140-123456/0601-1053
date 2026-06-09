@@ -264,6 +264,14 @@ export const IncidentService = {
   async getTasks(incidentId: string): Promise<CorrectiveTask[]> {
     return query<CorrectiveTask>('SELECT * FROM corrective_tasks WHERE incident_id = ? ORDER BY due_date', [incidentId])
   },
+  async getAllTasks(): Promise<(CorrectiveTask & { incident_type?: string; incident_date?: string })[]> {
+    return query<(CorrectiveTask & { incident_type?: string; incident_date?: string })>(
+      `SELECT ct.*, i.type as incident_type, i.incident_date 
+       FROM corrective_tasks ct 
+       LEFT JOIN incidents i ON ct.incident_id = i.id 
+       ORDER BY ct.due_date`
+    )
+  },
   async addTask(data: Partial<CorrectiveTask>): Promise<any> {
     return execute(
       'INSERT INTO corrective_tasks (id, incident_id, title, description, assignee, due_date, status) VALUES (?, ?, ?, ?, ?, ?, ?)',

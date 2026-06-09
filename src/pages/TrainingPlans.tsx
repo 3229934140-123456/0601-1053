@@ -31,6 +31,7 @@ const STATUS_MAP: Record<string, { text: string; color: string }> = {
 
 export default function TrainingPlans() {
   const navigate = useNavigate()
+  const [allPlans, setAllPlans] = useState<TrainingPlan[]>([])
   const [plans, setPlans] = useState<TrainingPlan[]>([])
   const [courses, setCourses] = useState<TrainingCourse[]>([])
   const [drivers, setDrivers] = useState<Driver[]>([])
@@ -55,10 +56,41 @@ export default function TrainingPlans() {
       CourseService.getAll(),
       DriverService.getAll()
     ])
+    setAllPlans(p)
     setPlans(p)
     setCourses(c)
     setDrivers(d)
     setLoading(false)
+  }
+
+  function handleSearch() {
+    const values = filterForm.getFieldsValue()
+    let filtered = [...allPlans]
+
+    if (values.course) {
+      filtered = filtered.filter(p => p.course_id === values.course)
+    }
+
+    if (values.dateRange && values.dateRange.length === 2) {
+      const [start, end] = values.dateRange
+      filtered = filtered.filter(p => {
+        const d = dayjs(p.plan_date)
+        return d.isAfter(start.subtract(1, 'day')) && d.isBefore(end.add(1, 'day'))
+      })
+    }
+
+    if (values.status) {
+      filtered = filtered.filter(p => p.status === values.status)
+    }
+
+    setPlans(filtered)
+    message.success(`查询完成，共 ${filtered.length} 条记录`)
+  }
+
+  function handleReset() {
+    filterForm.resetFields()
+    setPlans(allPlans)
+    message.info('已重置筛选条件，显示全部数据')
   }
 
   function openCreate() {
@@ -273,8 +305,8 @@ export default function TrainingPlans() {
                 />
               </Form.Item>
               <Form.Item>
-                <Button type="primary" onClick={() => loadAllData()}>查询</Button>
-                <Button style={{ marginLeft: 8 }} onClick={() => { filterForm.resetFields(); loadAllData() }}>重置</Button>
+                <Button type="primary" onClick={handleSearch}>查询</Button>
+                <Button style={{ marginLeft: 8 }} onClick={handleReset}>重置</Button>
               </Form.Item>
             </Form>
           </Card>
